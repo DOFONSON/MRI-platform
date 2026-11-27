@@ -1,0 +1,15 @@
+/.env
+/.npm-cache/
+/.verify/
+/tls/
+/backups/
+/backend/.venv/
+/backend/.deps/
+/backend/.runtime/
+/backend/*.nii
+/backend/*.nii.gz
+/frontend/node_modules/
+/frontend/dist/
+__pycache__/
+*.py[cod]
+

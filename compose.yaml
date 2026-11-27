@@ -1,0 +1,124 @@
+name: mri-platform
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://mri:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/mri
+  S3_ENDPOINT: http://minio:9000
+  S3_BUCKET: mri-private
+  AWS_ACCESS_KEY_ID: ${MRI_S3_ACCESS_KEY:?Set MRI_S3_ACCESS_KEY in .env}
+  AWS_SECRET_ACCESS_KEY: ${MRI_S3_SECRET_KEY:?Set MRI_S3_SECRET_KEY in .env}
+  AWS_DEFAULT_REGION: us-east-1
+  REDIS_URL: redis://redis:6379/0
+  MRI_ENABLED_METHODS: ${MRI_ENABLED_METHODS:-synthseg}
+
+x-app-deps: &app-deps
+  migrate: {condition: service_completed_successfully}
+  storage-init: {condition: service_completed_successfully}
+  redis: {condition: service_healthy}
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mri
+      POSTGRES_USER: mri
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mri -d mri"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+    volumes: [postgres-data:/var/lib/postgresql/data]
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+    volumes: [redis-data:/data]
+
+  minio:
+    image: mri-platform-storage:local
+    build:
+      context: ./backend
+      dockerfile: Minio.Dockerfile
+    restart: unless-stopped
+    command: ["minio", "server", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+    volumes: [minio-data:/data]
+
+  storage-init:
+    image: mri-platform-storage:local
+    pull_policy: never
+    depends_on: [minio]
+    environment:
+      ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}
+      ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+      APP_USER: ${MRI_S3_ACCESS_KEY:?Set MRI_S3_ACCESS_KEY in .env}
+      APP_PASSWORD: ${MRI_S3_SECRET_KEY:?Set MRI_S3_SECRET_KEY in .env}
+    entrypoint: ["/bin/sh", "/run/mri/storage-init.sh"]
+    volumes:
+      - ./backend/storage-init.sh:/run/mri/storage-init.sh:ro
+      - ./backend/storage-policy.json:/run/mri/storage-policy.json:ro
+
+  migrate:
+    image: mri-platform-api:local
+    build: ./backend
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment: *app-env
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  api:
+    image: mri-platform-api:local
+    pull_policy: never
+    restart: unless-stopped
+    environment: *app-env
+    depends_on: *app-deps
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+
+  dispatcher:
+    image: mri-platform-api:local
+    pull_policy: never
+    restart: unless-stopped
+    command: ["python", "-m", "app.tasks"]
+    environment: *app-env
+    depends_on: *app-deps
+
+  worker:
+    image: mri-platform-worker:local
+    build:
+      context: ../mri-processing/source/SynthSeg
+      dockerfile: ../../../MRI-platform/backend/Worker.Dockerfile
+      additional_contexts:
+        api_image: "service:migrate"
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      MRI_WORKER_CONCURRENCY: ${MRI_WORKER_CONCURRENCY:-1}
+    command: ["/bin/sh", "-c", "exec celery -A app.tasks worker --loglevel=INFO --concurrency=$$MRI_WORKER_CONCURRENCY"]
+    depends_on: *app-deps
+
+  gateway:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+    ports: ["${MRI_HTTP_BIND:-127.0.0.1:8080}:80"]
+
+volumes:
+  postgres-data:
+  redis-data:
+  minio-data:
+

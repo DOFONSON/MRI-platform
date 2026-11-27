@@ -1,0 +1,12 @@
+services:
+  api:
+    environment:
+      SECURE_COOKIES: "1"
+  gateway:
+    ports: !override
+      - "0.0.0.0:80:80"
+      - "${MRI_HTTPS_BIND:-0.0.0.0:443}:443"
+    volumes:
+      - ./frontend/nginx.tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./tls:/etc/mri-tls:ro
+

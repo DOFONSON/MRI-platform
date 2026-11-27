@@ -159,9 +159,17 @@ select { appearance: none; padding-right: 32px; background-image: url("data:imag
 .drawer[open] { display: grid; align-content: start; gap: 13px; }
 .drawer .panel-head { margin-bottom: 0; }
 .drawer .panel-head h2 { font-size: 1.35rem; flex: 1; }
+.fullscreen-dialog { inset: 0; width: 100%; padding: clamp(14px, 3vw, 32px); background: #f3f6fa; }
+.fullscreen-dialog[open] { grid-template-rows: auto minmax(0, 1fr); align-content: stretch; gap: clamp(12px, 2vw, 24px); }
+.fullscreen-dialog .panel-head { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.trial-intro { align-self: center; justify-self: center; display: grid; justify-items: center; gap: 16px; width: min(100%, 520px); text-align: center; }
+.trial-intro h3 { font-size: clamp(1.25rem, 4vw, 1.65rem); }
+.trial-stage { display: grid; grid-template-rows: auto minmax(110px, 1fr) auto; gap: clamp(10px, 2.5vh, 22px); width: min(100%, 1120px); justify-self: center; }
+.trial-answers { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.trial-answers .button { flex: 1 1 100px; max-width: 220px; min-height: 48px; touch-action: manipulation; }
 .viewer { width: 100%; height: min(55vh, 475px); background: #111927; overflow: hidden; border-radius: 10px; }
 .viewer canvas { width: 100%; height: 100%; display: block; }
-.stimulus { min-height: 220px; display: grid; place-items: center; text-align: center; background: #f0f5fa; border: 1px solid var(--line); border-radius: 13px; font-weight: 800; font-size: clamp(1.75rem, 6vw, 3.2rem); user-select: none; }
+.stimulus { display: grid; place-items: center; text-align: center; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; font-weight: 800; font-size: clamp(1.85rem, 8vw, 4.5rem); user-select: none; }
 progress { accent-color: var(--primary); width: min(100%, 220px); }
 .chat-grid { display: grid; grid-template-columns: minmax(195px, .65fr) minmax(0, 1.5fr); gap: 16px; align-items: start; }
 .chat-person { display: flex; width: 100%; align-items: center; text-align: left; gap: 9px; padding: 8px; margin-top: 5px; background: #f4f7fb; border: 1px solid var(--line); border-radius: 9px; color: var(--text); }

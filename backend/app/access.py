@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .auth import Current, DB, audit, public, require_role
 from .db import now, timestamp
-from .models import AccessGrant, Profile, Transfer, TransferItem, User
+from .models import AccessGrant, AuditEvent, Profile, Transfer, TransferItem, User
 
 router = APIRouter()
 Permission = Literal["profile", "mri", "tests", "reports", "chat"]

@@ -56,7 +56,9 @@ export function Back({ onClick, children }: { onClick: () => void; children: Rea
 export function InlineInfo({ children }: { children: ReactNode }) {
   return <div className="inline-info"><CircleHelp size={18} /><span>{children}</span></div>;
 }
-export function Drawer({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Drawer({ title, onClose, children, fullscreen = false }: {
+  title: string; onClose: () => void; children: ReactNode; fullscreen?: boolean;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
@@ -68,13 +70,18 @@ export function Drawer({ title, onClose, children }: { title: string; onClose: (
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
   }, []);
-  return <dialog ref={dialog} className="drawer" aria-labelledby={titleId}
+  return <dialog ref={dialog} className={fullscreen ? "drawer fullscreen-dialog" : "drawer"} aria-labelledby={titleId}
     onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => {
       const bounds = event.currentTarget.getBoundingClientRect();
       if (event.target === event.currentTarget && (event.clientX < bounds.left || event.clientX > bounds.right)) onClose();
     }}>
-    <div className="panel-head"><h2 id={titleId}>{title}</h2><button autoFocus className="icon-button" title="Закрыть" onClick={onClose}><X size={21} /></button></div>
+    <div className="panel-head">
+      <h2 id={titleId}>{title}</h2>
+      {fullscreen
+        ? <button autoFocus className="button" onClick={onClose}><X size={18} />Выйти из задания</button>
+        : <button autoFocus className="icon-button" title="Закрыть" onClick={onClose}><X size={21} /></button>}
+    </div>
     {children}
   </dialog>;
 }

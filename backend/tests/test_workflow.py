@@ -155,6 +155,18 @@ class PlatformWorkflow(unittest.TestCase):
             self.call(next_psychologist, "GET", report_url, expect=404)
             self.call(next_psychologist, "DELETE", next_url, expect=204)
 
+            client_history = self.call(client, "GET", "/history")
+            client_actions = {event["action"] for event in client_history}
+            self.assertIn("mri.uploaded", client_actions)
+            self.assertIn("tests.completed", client_actions)
+            self.assertNotIn("tests.assigned", client_actions)
+            timestamps = [event["created_at"] for event in client_history]
+            self.assertEqual(timestamps, sorted(timestamps, reverse=True))
+
+            psychologist_actions = {event["action"] for event in self.call(psychologist, "GET", "/history")}
+            self.assertIn("tests.assigned", psychologist_actions)
+            self.assertNotIn("mri.uploaded", psychologist_actions)
+
             status = self.call(admin, "GET", "/admin/status")
             self.assertEqual(status["queue"]["completed"], 1)
             self.assertEqual(status["components"]["database"], "ok")

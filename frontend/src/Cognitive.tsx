@@ -67,16 +67,23 @@ function TrialRunner({ test, keys, done }: { test: TrialSet; keys: string[]; don
   }, [keys, respond, stage]);
 
   const trial = test.trials[index];
-  return <>
-    {stage === "idle" ? <>
-      <p className="muted">{interrupted ? "Задание прервано после переключения вкладки. Начните заново." : test.code === "reaction" ? "Дождитесь круга, затем нажмите пробел или кнопку." : test.code === "flanker" ? "Определите направление средней стрелки. Используйте клавиши влево/вправо или кнопки." : "Выберите цвет букв. Клавиши 1, 2 и 3 соответствуют красному, синему и зелёному."}</p>
+  if (stage === "idle") {
+    return <div className="trial-intro">
+      <h3>Как выполнить задание</h3>
+      <p className="muted">{test.code === "reaction" ? "Дождитесь круга, затем нажмите пробел или кнопку." : test.code === "flanker" ? "Определите направление средней стрелки. Используйте клавиши влево/вправо или кнопки." : "Выберите цвет букв. Клавиши 1, 2 и 3 соответствуют красному, синему и зелёному."}</p>
+      {interrupted && <Problem text="Задание прервано после переключения вкладки. Начните заново." />}
       <button className="button primary" onClick={() => setStage("wait")}>Начать</button>
-    </> : stage === "done" ? <p role="status">Все пробы выполнены.</p> : <>
-      <div className="between"><span className="muted">Проба {index + 1} из {test.trials.length}</span><progress value={index} max={test.trials.length} /></div>
-      <div className="stimulus" aria-live="off" style={{ color: trial.color ? colors[trial.color] : undefined }}><span ref={stimulus} style={{ visibility: stage === "stimulus" ? "hidden" : "visible" }}>{stage === "stimulus" ? trial.label : "+"}</span></div>
-      <div className="actions wrap">{keys.map(key => <button key={key} className="button" onPointerDown={event => { if (event.button === 0) respond(key); }} onClick={event => { if (event.detail === 0) respond(key); }}>{responseNames[key]}</button>)}</div>
-    </>}
-  </>;
+    </div>;
+  }
+  if (stage === "done") return null;
+  return <div className="trial-stage">
+    <div className="between">
+      <span className="muted">Проба {index + 1} из {test.trials.length}</span>
+      <progress aria-label="Прогресс задания" value={index} max={test.trials.length} />
+    </div>
+    <div className="stimulus" aria-live="off" style={{ color: trial.color ? colors[trial.color] : undefined }}><span ref={stimulus} style={{ visibility: stage === "stimulus" ? "hidden" : "visible" }}>{stage === "stimulus" ? trial.label : "+"}</span></div>
+    <div className="trial-answers">{keys.map(key => <button key={key} className="button" onPointerDown={event => { if (event.button === 0) respond(key); }} onClick={event => { if (event.detail === 0) respond(key); }}>{responseNames[key]}</button>)}</div>
+  </div>;
 }
 
 export function TestMetrics({ result }: { result: TestResult }) {
@@ -165,11 +172,13 @@ export function TestWorkspace({ grant, refresh, changed }: { grant?: Grant; refr
         <button className="button small" onClick={() => setDetail(result)}>Открыть</button></div>)}
     </Panel>
     <InlineInfo>Задания регистрируют точность и время реакции. Эти показатели требуют профессиональной интерпретации.</InlineInfo>
-    {test && <Drawer title={testNames[test.code]} onClose={() => { if (!busy) { setTest(null); setPending(null); setError(""); } }}>
-      <div className="stack">
-        {catalog.value && <TrialRunner key={test.id} test={test} keys={catalog.value[test.code].keys} done={save} />}
-        <Problem text={error} />{pending && <button className="button primary" disabled={busy} onClick={() => save(pending)}>{busy ? "Сохраняется…" : "Повторить сохранение"}</button>}
-      </div>
+    {test && <Drawer fullscreen title={testNames[test.code]} onClose={() => { if (!busy) { setTest(null); setPending(null); setError(""); } }}>
+      <DataState error={catalog.error} loading={!catalog.value} />
+      {pending ? <div className="trial-intro">
+        <p role="status">Все пробы выполнены.</p>
+        <Problem text={error} />
+        <button className="button primary" disabled={busy} onClick={() => save(pending)}>{busy ? "Сохраняется…" : "Повторить сохранение"}</button>
+      </div> : catalog.value && <TrialRunner key={test.id} test={test} keys={catalog.value[test.code].keys} done={save} />}
     </Drawer>}
     {detail && <Drawer title={testNames[detail.code]} onClose={() => setDetail(null)}>
       <TestMetrics result={detail} />

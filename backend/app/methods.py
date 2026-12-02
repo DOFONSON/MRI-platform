@@ -4,8 +4,8 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
-from pathlib import Path
 
 import nibabel as nib
 import numpy as np
@@ -15,13 +15,21 @@ from .config import METHOD_TIMEOUT, S3_ENDPOINT
 CATALOG = {
     "synthseg": ("SynthSeg", "Анатомическая сегментация и объёмы структур"),
     "bet": ("FSL BET", "Выделение головного мозга из исходного тома"),
+    "synthstrip": ("SynthStrip", "Выделение головного мозга и бинарная маска"),
     "fast": ("FSL FAST", "Объёмы серого и белого вещества и ликвора"),
     "neurofm": ("NeuroFM-S", "Оценка возраста мозга"),
+    "freesurfer": ("FreeSurfer", "Регистрация в MNI305 и подготовка областей для визуальных оценок"),
     "visual": ("MRI Visual Scores", "Оценки GCA, MTA и ERICA"),
     "demo": ("Проверка конвейера", "Геометрия тома и копия для проверки просмотра"),
 }
-DEPENDENCIES = {"fast": ("bet",), "neurofm": ("bet",)}
-DEFAULT_COMMANDS = {"bet": ["bet"], "fast": ["fast"]}
+DEFAULT_COMMANDS = {"bet": ["bet"], "fast": ["fast"], "synthstrip": ["mri_synthstrip"]}
+REGISTERED_FILES = ("norm_to_mni305_1mm.nii.gz", "norm_to_mni305_2mm.nii.gz",
+                    "norm_to_mni305_1mm_left.nii.gz", "norm_to_mni305_1mm_right.nii.gz")
+REUSABLE_FILES = {
+    "bet": ("brain.nii.gz",),
+    "synthstrip": ("brain.nii.gz", "brain-mask.nii.gz"),
+    "freesurfer": REGISTERED_FILES,
+}
 
 
 def command(code):
@@ -36,23 +44,39 @@ def enabled():
     # In Compose the binaries live in the worker image, separate from the API.
     configured = os.getenv("MRI_ENABLED_METHODS")
     if configured is not None:
-        requested = set(configured.split(","))
+        requested = {code.strip() for code in configured.split(",")}
         methods = requested & (CATALOG.keys() - {"demo"})
     else:
         methods = {code for code in CATALOG if (args := command(code)) and shutil.which(args[0])}
     if "bet" not in methods:
         methods.discard("fast")
+    if not {"bet", "synthstrip"} & methods:
         methods.discard("neurofm")
+    if "freesurfer" not in methods:
+        methods.discard("visual")
     if not S3_ENDPOINT and os.getenv("MRI_DEMO_MODE") == "1":
         methods.add("demo")
     return methods
 
 
-def plan(requested):
+def preparation(code, available):
+    if code == "fast":
+        return "bet"
+    if code == "neurofm":
+        return "synthstrip" if "synthstrip" in available else "bet"
+    if code == "visual":
+        return "freesurfer"
+    return None
+
+
+def plan(requested, available=None):
+    if available is None:
+        available = enabled()
     selected = set(requested)
     for code in requested:
-        selected.update(DEPENDENCIES.get(code, ()))
-    return [code for code in ("synthseg", "bet", "fast", "neurofm", "visual", "demo") if code in selected]
+        if dependency := preparation(code, available):
+            selected.add(dependency)
+    return [code for code in CATALOG if code in selected]
 
 
 def run(code, args, cwd):
@@ -63,10 +87,25 @@ def run(code, args, cwd):
         ("AWS_", "S3_", "DATABASE_", "REDIS_", "POSTGRES_", "MINIO_")
     )}
     env["FSLOUTPUTTYPE"] = "NIFTI_GZ"
-    with (cwd / "tool.log").open("ab") as log:
-        subprocess.run([*base, *map(str, args)], cwd=cwd, env=env, check=True,
-                       stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                       timeout=METHOD_TIMEOUT)
+    timeout = int(os.environ.get("MRI_FREESURFER_TIMEOUT", METHOD_TIMEOUT)) if code == "freesurfer" else METHOD_TIMEOUT
+    with (cwd / "tool.log").open("ab") as log, subprocess.Popen(
+        [*base, *map(str, args)], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        stdout=log, stderr=subprocess.STDOUT, start_new_session=os.name == "posix",
+    ) as process:
+        try:
+            code_returned = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if os.name == "posix":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                process.kill()
+            process.wait()
+            raise
+        if code_returned:
+            raise subprocess.CalledProcessError(code_returned, process.args)
 
 
 def image_file(path):
@@ -84,7 +123,7 @@ def expected_output(path, directory, limit=640 * 1024**2):
     return path
 
 
-def execute(code, source, out, brain=None):
+def execute(code, source, out, prepared=None):
     if code == "demo":
         image = nib.load(str(source))
         copy = out / "volume.nii.gz"
@@ -113,10 +152,19 @@ def execute(code, source, out, brain=None):
         output = out / "brain.nii.gz"
         run(code, [source, output, "-R"], out)
         return {}, {output.name: image_file(expected_output(output, out))}
+    if code == "synthstrip":
+        brain, mask = (out / name for name in REUSABLE_FILES[code])
+        run(code, ["-i", source, "-o", brain, "-m", mask], out)
+        return {}, {path.name: image_file(expected_output(path, out)) for path in (brain, mask)}
+    if code == "freesurfer":
+        run(code, [source, out], out)
+        return {"registration_space": "MNI305"}, {
+            name: image_file(expected_output(out / name, out)) for name in REGISTERED_FILES
+        }
     if code == "fast":
-        if not brain or not brain.is_file():
+        if not prepared or not prepared.is_file():
             raise ValueError("FAST requires a brain image")
-        run(code, ["-t", "1", "-n", "3", "-o", out / "tissue", brain], out)
+        run(code, ["-t", "1", "-n", "3", "-o", out / "tissue", prepared], out)
         files, volumes = {}, {}
         for index, tissue in enumerate(("csf", "gray", "white")):
             path = expected_output(out / f"tissue_pve_{index}.nii.gz", out)
@@ -129,7 +177,7 @@ def execute(code, source, out, brain=None):
             files[path.name] = path
         return {"volumes_mm3": volumes}, files
     metrics_path = out / "metrics.json"
-    run(code, [brain if code == "neurofm" else source, metrics_path], out)
+    run(code, [prepared or source, metrics_path], out)
     expected_output(metrics_path, out, 1024**2)
     data = json.loads(metrics_path.read_text(encoding="utf-8"))
     keys = ("brain_age_years",) if code == "neurofm" else ("gca", "mta_left", "mta_right", "erica_left", "erica_right")
@@ -140,5 +188,9 @@ def execute(code, source, out, brain=None):
                 metrics[key] = float(data[key])
     if any(not math.isfinite(value) or value < 0 for value in metrics.values()):
         raise ValueError("Invalid model metrics")
+    if code == "visual":
+        limits = {"gca": 3, "mta_left": 4, "mta_right": 4, "erica_left": 3, "erica_right": 3}
+        if any(not value.is_integer() or value > limits[key] for key, value in metrics.items()):
+            raise ValueError("Visual score outside the model scale")
     return metrics, {}
 

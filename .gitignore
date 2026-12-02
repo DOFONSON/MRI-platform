@@ -4,8 +4,14 @@
 /tls/
 /backups/
 /backend/.venv/
+/backend/.venv-linux/
 /backend/.deps/
 /backend/.runtime/
+/backend/.runtime-linux/
+/backend/.runtime-synthseg-requirements.txt
+/backend/models.env
+/backend/demo-data/
+/MRI_FINAL_RESULTS.zip
 /backend/*.nii
 /backend/*.nii.gz
 /frontend/node_modules/

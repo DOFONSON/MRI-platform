@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from sqlalchemy import or_, select, update
 
-from . import methods, storage
+from . import methods, remote, storage
 from .auth import audit
 from .config import WORK_DIR
 from .db import new_id, now, transaction
@@ -81,13 +81,27 @@ def available_grant(grant_id):
                 and db.get(User, grant.client_id).active and db.get(User, grant.psychologist_id).active)
 
 
-def prior_brain(job):
+def prior_artifacts(job, method):
+    names = methods.REUSABLE_FILES[method]
     with transaction() as db:
         query = select(ProcessingResult).join(Step).join(Job).where(
-            Job.study_id == job.study_id, Job.grant_id == job.grant_id, Step.method == "bet",
-        ).order_by(ProcessingResult.created_at.desc()).limit(1)
+            Job.study_id == job.study_id, Job.grant_id == job.grant_id, Step.method == method,
+        ).order_by((Job.id == job.id).desc(), ProcessingResult.created_at.desc()).limit(1)
         result = db.scalar(query)
-        return result.files.get("brain.nii.gz") if result else None
+        return {name: result.files[name] for name in names} if result and all(name in result.files for name in names) else None
+
+
+def fetch_preparation(job, method, folder):
+    if not (objects := prior_artifacts(job, method)):
+        return None
+    target = folder / f"prepared-{method}"
+    if not target.exists():
+        pending = target.with_suffix(".pending")
+        pending.mkdir(exist_ok=True)
+        for name, key in objects.items():
+            storage.fetch(key, pending / name)
+        pending.rename(target)
+    return target if method == "freesurfer" else target / "brain.nii.gz"
 
 
 def finish(job_id, token, error=None):
@@ -123,8 +137,7 @@ def run_job(job_id):
         folder = storage.scratch()
         source = folder / study.file_key.rsplit("/", 1)[-1]
         storage.fetch(study.file_key, source)
-        brain = folder / "brain.nii.gz"
-        brain_key = prior_brain(job)
+        planned = {step.method for step in steps}
         for step in steps:
             if step.status in {"completed", "failed"}:
                 continue
@@ -132,26 +145,33 @@ def run_job(job_id):
                 finish(job_id, token, "Доступ на обработку отозван")
                 return
             set_step(job_id, token, step.id, running=True)
-            if step.method in {"fast", "neurofm"} and not brain_key:
-                set_step(job_id, token, step.id, error="Не получено подготовленное изображение FSL BET")
-                continue
             out = folder / step.method
             out.mkdir()
             objects = {}
             try:
-                if step.method in {"fast", "neurofm"} and not brain.is_file():
-                    storage.fetch(brain_key, brain)
-                if step.method == "bet" and brain_key:
-                    metrics, objects = {"reused": True}, {"brain.nii.gz": brain_key}
+                dependency = methods.preparation(step.method, planned)
+                # Older jobs submitted MRI Visual Scores directly to an external pipeline.
+                if step.method == "visual" and dependency not in planned:
+                    dependency = None
+                prepared = fetch_preparation(job, dependency, folder) if dependency else None
+                if dependency and not prepared:
+                    name = methods.CATALOG[dependency][0]
+                    set_step(job_id, token, step.id, error=f"Не получено подготовленное изображение: {name}")
+                    continue
+                if step.method in methods.REUSABLE_FILES and (previous := prior_artifacts(job, step.method)):
+                    metrics, objects = {"reused": True}, previous
+                    if step.method == "freesurfer":
+                        metrics["registration_space"] = "MNI305"
                 else:
-                    metrics, produced = methods.execute(step.method, source, out, brain)
+                    if remote.REMOTE_URL and step.method != "demo":
+                        metrics, produced = remote.execute(step.id, step.method, source, out, prepared)
+                    else:
+                        metrics, produced = methods.execute(step.method, source, out, prepared)
                     for name, file in produced.items():
                         key = f"clients/{study.client_id}/studies/{study.id}/jobs/{job_id}/{step.id}/{token}/{name}"
                         storage.put(file, key)
                         objects[name] = key
                 set_step(job_id, token, step.id, payload=(metrics, objects))
-                if step.method == "bet":
-                    brain_key = objects["brain.nii.gz"]
             except Exception:
                 log.exception("Method %s failed in job %s", step.method, job_id)
                 for key in objects.values():

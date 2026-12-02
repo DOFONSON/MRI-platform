@@ -9,6 +9,7 @@ x-app-env: &app-env
   AWS_DEFAULT_REGION: us-east-1
   REDIS_URL: redis://redis:6379/0
   MRI_ENABLED_METHODS: ${MRI_ENABLED_METHODS:-synthseg}
+  MRI_DEMO_MODE: ${MRI_DEMO_MODE:-0}
 
 x-app-deps: &app-deps
   migrate: {condition: service_completed_successfully}
@@ -80,6 +81,8 @@ services:
     pull_policy: never
     restart: unless-stopped
     environment: *app-env
+    volumes:
+      - ./backend/demo-data:/srv/demo-data:ro
     depends_on: *app-deps
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3).close()"]

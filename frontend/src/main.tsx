@@ -172,6 +172,7 @@ const actionNames: Record<string, string> = {
   "account.disabled": "Аккаунт отключён", "account.admin_created": "Создан администратор", "grant.created": "Предоставлен доступ",
   "grant.updated": "Изменено разрешение", "grant.ended": "Доступ прекращён", "transfer.created": "Переданы материалы",
   "mri.uploaded": "Загружено исследование", "mri.queued": "МРТ поставлена в очередь", "mri.completed": "Обработка МРТ завершена",
+  "mri.demo_created": "Создано демонстрационное исследование",
   "mri.failed": "Сбой обработки МРТ", "tests.assigned": "Назначены когнитивные задания", "tests.completed": "Выполнено когнитивное задание",
   "report.created": "Создан черновик отчёта", "report.published": "Опубликован отчёт",
 };

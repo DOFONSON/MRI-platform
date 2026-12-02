@@ -152,6 +152,18 @@ select { appearance: none; padding-right: 32px; background-image: url("data:imag
 .metrics > div { min-width: 0; background: #f3f7fa; padding: 11px; border-radius: 9px; overflow-wrap: anywhere; }
 .metrics dt { color: #50657c; font-size: .86rem; }
 .metrics dd { margin: 5px 0 0; color: #203754; font-weight: 700; }
+.mri-statistics { margin: 14px 0; }
+.mri-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 20px; align-items: start; }
+.mri-summary-grid > div { padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.mri-tissue-bar { display: flex; height: 12px; border-radius: 10px; overflow: hidden; background: #e2e8f0; }
+.mri-tissue-bar > span { flex-basis: 0; }
+.mri-tissue-gray { background: #327f8e; }
+.mri-tissue-white { background: #586fb1; }
+.mri-tissue-csf { background: #8372a9; }
+.mri-legend, .mri-score-list { margin: 0; }
+.mri-legend dt > span { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 7px; }
+.mri-legend dd, .mri-score-list dd { margin: 0; font-weight: 650; }
+.record summary .badge { margin-inline-start: 8px; vertical-align: middle; }
 .file-zone { display: grid; justify-items: center; gap: 10px; padding: 20px; border: 1px dashed #6daeb5; border-radius: 12px; color: #235f6c; background: #f1fafa; font-weight: 650; }
 .file-zone input { background: #fff; padding: 6px; }
 .drawer::backdrop { background: #1021398f; }

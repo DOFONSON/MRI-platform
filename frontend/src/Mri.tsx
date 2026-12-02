@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Aperture, CloudUpload, Download, ScanLine } from "lucide-react";
 import type { Niivue } from "@niivue/niivue";
 import { api, scoped, send, type Job, type Method, type MRIResult, type Study } from "./api";
+import { isDemoResult, regionNames, StudyStatistics } from "./MriStatistics";
 import { Badge, DataState, dates, describe, Drawer, Empty, InlineInfo, methodNames, number, Panel, Problem, useData } from "./ui";
 
 const scanPath = (study: Study) => "/api/mri/studies/" + study.id + "/file";
@@ -42,6 +43,7 @@ function Viewer({ volumes }: { volumes: Volume[] }) {
 const metricNames: Record<string, string> = { volumes_mm3: "Объёмы, мм³", volumes_icv_percent: "Доля внутричерепного объёма, %", brain_age_years: "Расчётный возраст мозга, лет",
   brain_volume_ml: "Объём серого и белого вещества по модели, мл", ventricle_volume_ml: "Объём боковых желудочков по модели, мл", gca: "GCA", mta_left: "MTA слева", mta_right: "MTA справа",
   erica_left: "ERICA слева", erica_right: "ERICA справа", shape: "Размеры тома", voxel_mm: "Размер вокселя, мм",
+  registration_space: "Пространство регистрации", resolutions_mm: "Разрешение, мм",
   csf: "Ликвор", gray: "Серое вещество", white: "Белое вещество", reused: "Подготовленный том использован повторно", demo: "Демонстрационный результат" };
 
 export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; refresh: number; changed: () => void }) {
@@ -52,11 +54,23 @@ export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; 
   const current = data.value?.find(item => item.id === studyId);
   const jobs = useData<Job[]>(current ? "/mri/studies/" + current.id + "/jobs" : null, refresh);
   const [selected, setSelected] = useState<string[]>([]);
-  const [volumes, setVolumes] = useState<Volume[] | null>(null);
+  const [view, setView] = useState<{ volumes: Volume[]; demo?: boolean } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [creatingDemo, setCreatingDemo] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const available = methods.value?.filter(method => method.enabled) || [];
+  const demoEnabled = methods.value?.some(method => method.demo_study);
+
+  async function createDemo() {
+    if (!grantId) return;
+    setCreatingDemo(true); setError("");
+    try {
+      const study = await send<Study>("/mri/demo/" + grantId, {});
+      setStudyId(study.id); setSelected([]); changed();
+    } catch (failure) { setError(describe(failure)); }
+    finally { setCreatingDemo(false); }
+  }
 
   async function upload(file: File) {
     setBusy(true); setError("");
@@ -82,16 +96,20 @@ export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; 
   function showResult(result: MRIResult, file: string) {
     const study = data.value?.find(item => item.id === result.study_id);
     const url = resultPath(result.id, file);
-    const overlay = result.method === "synthseg" || result.method === "fast";
-    setVolumes(overlay && study ? [
+    const overlay = result.method === "synthseg" || result.method === "fast" || (result.method === "synthstrip" && file === "brain-mask.nii.gz");
+    const volumes = overlay && study ? [
       { url: scanPath(study), name: "scan" + study.extension },
       { url, name: file, colormap: "warm", opacity: 0.48 },
-    ] : [{ url, name: file }]);
+    ] : [{ url, name: file }];
+    setView({ volumes, demo: isDemoResult(result) });
   }
 
   const visibleResults = results.value?.filter(result => !current || result.study_id === current.id) || [];
+  const summaryJob = jobs.value?.find(job => visibleResults.some(result => result.job_id === job.id));
   return <div className="stack">
-    <Panel title="Исследования" actions={!grantId && <button className="button primary" onClick={() => { setError(""); setUploadOpen(true); }}><CloudUpload size={19} />Загрузить МРТ</button>}>
+    <Panel title="Исследования" actions={grantId ? demoEnabled && !data.value?.some(study => study.info.demo_source === "colab") &&
+      <button className="button primary" disabled={creatingDemo} onClick={createDemo}><ScanLine size={19} />{creatingDemo ? "Готовим пример…" : "Создать демо-исследование"}</button> :
+      <button className="button primary" onClick={() => { setError(""); setUploadOpen(true); }}><CloudUpload size={19} />Загрузить МРТ</button>}>
       <DataState error={data.error} loading={!data.value} />
       {data.value?.length === 0 && <Empty title="Исследований пока нет" detail={grantId ? "Здесь появятся доступные для вас исследования клиента." : "Добавьте трёхмерное Т1-взвешенное исследование в формате NIfTI."} icon={<ScanLine size={25} />} />}
       {data.value?.map(study => <div className={`list-row ${study.id === studyId ? "selected-row" : ""}`} key={study.id}>
@@ -102,10 +120,14 @@ export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; 
     </Panel>
     {!uploadOpen && <Problem text={error} />}
     {current && <Panel title="Карточка исследования" actions={<div className="actions wrap">
-      <button className="button small" onClick={() => setVolumes([{ url: scanPath(current), name: "scan" + current.extension }])}><Aperture size={17} />Срезы</button>
+      <button className="button small" onClick={() => setView({ volumes: [{ url: scanPath(current), name: "scan" + current.extension }], demo: current.info.demo })}><Aperture size={17} />Срезы</button>
       <a className="button small" href={scanPath(current)}><Download size={17} />Скачать</a>
     </div>}>
       <p className="muted">{current.info.format} · Воксель {current.info.voxel_mm.map(number).join(" × ")} мм</p>
+      {current.info.demo && <InlineInfo>{current.info.demo_source === "colab"
+        ? "Демонстрационное исследование. Снимок и результаты взяты из готового прогона в Colab."
+        : "Демонстрационное исследование. Снимок, маски и показатели синтетические."}</InlineInfo>}
+      {summaryJob && <StudyStatistics results={visibleResults.filter(result => result.job_id === summaryJob.id)} />}
       <DataState error={jobs.error} loading={!jobs.value} />
       {jobs.value?.length === 0 && <p className="muted">Обработка ещё не запускалась.</p>}
       {jobs.value?.map(job => <div className="job" key={job.id}>
@@ -113,10 +135,10 @@ export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; 
         {job.steps.map(step => <div className="step" key={step.id}><span>{methodNames[step.method] || step.method}</span><Badge status={step.status} />
           {step.error && <p className="muted">{step.error}</p>}</div>)}
       </div>)}
-      {grantId && <div className="section-divider stack compact">
+      {grantId && !current.info.demo && <div className="section-divider stack compact">
         <div className="between"><h3>Методы обработки</h3>{available.length > 0 && <button className="button small" onClick={() => setSelected(available.map(method => method.code))}>Выбрать все доступные</button>}</div>
         <DataState error={methods.error} loading={!methods.value} />
-        {methods.value?.map(method => <label className="check-row" key={method.code}>
+        {methods.value?.filter(method => method.code !== "demo" || method.enabled).map(method => <label className="check-row" key={method.code}>
           <input type="checkbox" disabled={!method.enabled} checked={selected.includes(method.code)} onChange={event =>
             setSelected(event.target.checked ? [...selected, method.code] : selected.filter(code => code !== method.code))} />
           <span><strong>{method.name}</strong><small>{method.description}{method.dependencies.length > 0 && ` · Подготовка: ${method.dependencies.map(code => methodNames[code]).join(", ")}`}</small></span>
@@ -129,11 +151,11 @@ export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; 
       <DataState error={results.error} loading={!results.value} />
       {results.value && !visibleResults.length && <Empty title="Результатов пока нет" detail="Показатели и файлы появятся здесь после завершения обработки." />}
       {visibleResults.map(result => <details className="record" key={result.id}>
-        <summary><div><strong>{methodNames[result.method] || result.method}</strong><small>{result.study_name} · {dates(result.created_at)}</small></div></summary>
-        {Object.entries(result.metrics).map(([key, value]) =>
+        <summary><div><strong>{methodNames[result.method] || result.method}</strong><small>{result.study_name} · {dates(result.created_at)}</small></div>{isDemoResult(result) && <Badge status="queued">Демо</Badge>}</summary>
+        {Object.entries(result.metrics).filter(([key]) => key !== "demo" && key !== "demo_source").map(([key, value]) =>
           typeof value === "object" && value !== null && !Array.isArray(value)
             ? <div className="stack compact" key={key}><h3>{metricNames[key] || key}</h3><dl className="metrics">
-              {Object.entries(value).map(([name, amount]) => <div key={name}><dt>{metricNames[name] || name}</dt><dd>{typeof amount === "number" ? number(amount) : String(amount)}</dd></div>)}</dl></div>
+              {Object.entries(value).map(([name, amount]) => <div key={name}><dt>{metricNames[name] || regionNames[name] || name}</dt><dd>{typeof amount === "number" ? number(amount) : String(amount)}</dd></div>)}</dl></div>
             : <p key={key}>{metricNames[key] || key}{typeof value !== "boolean" && <> · {Array.isArray(value) ? value.join(" × ") : typeof value === "number" ? number(value) : String(value)}</>}</p>)}
         {result.files.map(name => <div className="list-row" key={name}><div className="row-main">{name}</div>
           {name.endsWith(".nii.gz") && <button className="button small" onClick={() => showResult(result, name)}>Просмотр</button>}
@@ -149,7 +171,7 @@ export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; 
         <Problem text={error} /><button className="button primary" disabled={busy}>{busy ? "Загружается…" : "Загрузить файл"}</button>
       </form>
     </Drawer>}
-    {volumes && <Drawer title="Просмотр МРТ" onClose={() => setVolumes(null)}><Viewer volumes={volumes} /></Drawer>}
+    {view && <Drawer title={view.demo ? "Просмотр МРТ · демо" : "Просмотр МРТ"} onClose={() => setView(null)}><Viewer volumes={view.volumes} /></Drawer>}
   </div>;
 }
 

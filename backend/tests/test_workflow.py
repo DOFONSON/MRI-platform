@@ -1,8 +1,14 @@
 import gzip
+import importlib.util
+import json
 import os
+import shutil
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import patch
+from zipfile import ZipFile
 
 from alembic import command
 from alembic.config import Config
@@ -17,6 +23,7 @@ for variable in ("DATABASE_URL", "S3_ENDPOINT", "REDIS_URL"):
 if database_url := os.getenv("MRI_TEST_DATABASE_URL"):
     os.environ["DATABASE_URL"] = database_url
 
+from app import methods, remote
 from app.auth import hash_password
 from app.db import engine, transaction
 from app.main import app
@@ -61,6 +68,131 @@ class PlatformWorkflow(unittest.TestCase):
             return response.json()
         return response.content
 
+    def test_demo_study_exposes_all_methods_and_marks_published_report(self):
+        archive_path = os.getenv("MRI_TEST_DEMO_ARCHIVE")
+        if not archive_path:
+            archive_path = Path(workspace.name) / "demo-fixture.zip"
+            scan = gzip.compress(nib.Nifti1Image(np.ones((4, 4, 4), dtype=np.uint8), np.eye(4)).to_bytes())
+            steps = {code: {"status": "completed", "metrics": {}, "files": []} for code in methods.CATALOG if code != "demo"}
+            steps["synthstrip"]["files"] = ["synthstrip/brain-mask.nii.gz"]
+            steps["visual"]["metrics"] = {"mta_right": 0}
+            steps["neurofm"]["metrics"] = {"brain_age_years": 49.998966217}
+            with ZipFile(archive_path, "w") as archive:
+                archive.writestr("scan.nii.gz", scan)
+                archive.writestr("synthstrip/brain-mask.nii.gz", scan)
+                archive.writestr("summary.json", json.dumps({"completed": True, "steps": steps}))
+        with (
+            patch.dict(os.environ, MRI_DEMO_ARCHIVE=str(archive_path)),
+            TestClient(app) as client, TestClient(app) as psychologist, ZipFile(archive_path) as archive,
+        ):
+            expected = json.loads(archive.read("summary.json"))["steps"]
+            self.register(client, "client", "DemoClient")
+            specialist = self.register(psychologist, "psychologist", "DemoOperator")
+            grant = self.call(client, "POST", "/grants", expect=201,
+                              json={"psychologist_id": specialist["id"], "permissions": ["mri", "reports"]})
+            path = "/mri/demo/" + grant["id"]
+            self.call(client, "POST", path, expect=403, json={})
+            with patch.dict(os.environ, MRI_DEMO_MODE="0"):
+                self.call(psychologist, "POST", path, expect=404, json={})
+            with patch.dict(os.environ, MRI_DEMO_ARCHIVE=str(Path(workspace.name) / "missing.zip")):
+                self.call(psychologist, "POST", path, expect=503, json={})
+            study = self.call(psychologist, "POST", path, expect=201, json={})
+            self.assertTrue(study["info"]["demo"])
+            self.assertEqual(study["info"]["demo_source"], "colab")
+            self.assertEqual(self.call(psychologist, "POST", path, expect=201, json={})["id"], study["id"])
+            scan = "/mri/studies/" + study["id"]
+            job, = self.call(client, "GET", scan + "/jobs")
+            self.assertEqual(job["status"], "completed")
+            self.assertEqual(len(job["steps"]), 7)
+            self.call(psychologist, "POST", scan + "/jobs", expect=422, json={"methods": ["demo"]})
+            results = {result["method"]: result for result in self.call(client, "GET", "/mri/results")}
+            self.assertEqual(set(results), set(methods.CATALOG) - {"demo"})
+            self.assertTrue(all(row["metrics"]["demo"] and row["job_id"] == job["id"] for row in results.values()))
+            self.assertEqual(self.call(client, "GET", scan + "/file"), archive.read("scan.nii.gz"))
+            for code, result in results.items():
+                self.assertEqual(result["metrics"], {**expected[code]["metrics"], "demo": True, "demo_source": "colab"})
+                self.assertEqual(result["files"], sorted(Path(member).name for member in expected[code]["files"]))
+                for member in expected[code]["files"]:
+                    file_path = f'/mri/results/{result["id"]}/files/{Path(member).name}'
+                    self.assertEqual(self.call(client, "GET", file_path), archive.read(member))
+            data = {"title": "Пример отчёта", "content": "Синтетическое исследование",
+                    "processing_results": [row["id"] for row in results.values()], "test_results": []}
+            report = self.call(psychologist, "POST", "/grants/" + grant["id"] + "/reports", expect=201, json=data)
+            self.assertTrue(report["demo"])
+            self.call(psychologist, "POST", f'/reports/{report["id"]}/publish', json={})
+            self.assertTrue(self.call(client, "GET", "/reports")[0]["demo"])
+
+    def test_configured_analysis_methods_pass_prepared_images_to_the_correct_tools(self):
+        enabled = "synthseg,bet,synthstrip,fast,neurofm,freesurfer,visual"
+        scan = Path(workspace.name) / "workflow-scan.nii.gz"
+        nib.save(nib.Nifti1Image(np.full((4, 4, 4), 0.25, dtype=np.float32), np.eye(4)), scan)
+        invoked = []
+        scores = {"gca": 1, "mta_left": 1, "mta_right": 2, "erica_left": 0, "erica_right": 1}
+
+        def run_fixture(code, args, out):
+            invoked.append(code)
+            if code == "synthseg":
+                shutil.copyfile(scan, args[3])
+                args[5].write_text("subject,total intracranial,left region\ntest,64,16\n", encoding="utf-8")
+            if code == "bet":
+                nib.save(nib.Nifti1Image(np.full((4, 4, 4), 0.5, dtype=np.float32), np.eye(4)), args[1])
+            if code == "synthstrip":
+                nib.save(nib.Nifti1Image(np.full((4, 4, 4), 0.75, dtype=np.float32), np.eye(4)), args[3])
+                shutil.copyfile(scan, args[5])
+            if code == "fast":
+                self.assertEqual(nib.load(args[-1]).get_fdata()[0, 0, 0], 0.5)
+                for index in range(3):
+                    shutil.copyfile(scan, out / f"tissue_pve_{index}.nii.gz")
+            if code == "neurofm":
+                self.assertEqual(nib.load(args[0]).get_fdata()[0, 0, 0], 0.75)
+                args[1].write_text('{"brain_age_years": 42}', encoding="utf-8")
+            if code == "freesurfer":
+                for name in methods.REGISTERED_FILES:
+                    shutil.copyfile(scan, args[1] / name)
+            if code == "visual":
+                self.assertEqual(sorted(file.name for file in args[0].iterdir()), sorted(methods.REGISTERED_FILES))
+                args[1].write_text(json.dumps(scores), encoding="utf-8")
+
+        self.assertEqual(methods.plan(["neurofm"], {"bet", "neurofm"}), ["bet", "neurofm"])
+        token_file = Path(workspace.name) / "worker.token"
+        token = "integration-test-token-" * 3
+        token_file.write_text(token, encoding="ascii")
+        service_path = Path(__file__).resolve().parents[2] / "compute/app/service.py"
+        spec = importlib.util.spec_from_file_location("app.compute_service_test", service_path)
+        compute = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compute)
+        with patch.dict(os.environ, MRI_ENABLED_METHODS=enabled, MRI_REMOTE_TOKEN_FILE=str(token_file)), \
+                patch.object(methods, "run", side_effect=run_fixture), patch.object(remote, "REMOTE_URL", "http://testserver"), \
+                patch.object(remote, "POLL_INTERVAL", 0.05), TestClient(compute.app) as compute_client, \
+                patch.object(remote, "client", side_effect=lambda: nullcontext(compute_client)), \
+                TestClient(app) as client, TestClient(app) as psychologist:
+            self.assertEqual(compute_client.get("/v1/health").status_code, 401)
+            compute_client.headers["Authorization"] = f"Bearer {token}"
+            self.assertEqual(compute_client.get("/v1/health").json()["methods"], sorted(enabled.split(",")))
+            self.register(client, "client", "AnalysisClient")
+            specialist = self.register(psychologist, "psychologist", "AnalysisOperator")
+            self.call(client, "POST", "/grants", expect=201,
+                      json={"psychologist_id": specialist["id"], "permissions": ["mri"]})
+            study = self.call(client, "POST", "/mri/studies?filename=workflow-scan.nii.gz", expect=201,
+                              headers={"Content-Type": "application/octet-stream"}, content=scan.read_bytes())
+            catalog = {row["code"]: row for row in self.call(psychologist, "GET", "/mri/methods")}
+            self.assertEqual(catalog["fast"]["dependencies"], ["bet"])
+            self.assertEqual(catalog["neurofm"]["dependencies"], ["synthstrip"])
+            self.assertEqual(catalog["visual"]["dependencies"], ["freesurfer"])
+            path = f'/mri/studies/{study["id"]}/jobs'
+            job = self.call(psychologist, "POST", path, expect=202,
+                            json={"methods": ["synthseg", "fast", "neurofm", "visual"]})
+            self.assertEqual([step["method"] for step in job["steps"]], enabled.split(","))
+            run_job(job["id"])
+            self.assertEqual(invoked, enabled.split(","))
+            completed = self.call(client, "GET", path)[0]
+            self.assertEqual(completed["status"], "completed", completed["steps"])
+            results = {result["method"]: result for result in self.call(client, "GET", "/mri/results")}
+            self.assertEqual(results["visual"]["metrics"], scores)
+            self.assertEqual(results["fast"]["metrics"]["volumes_mm3"]["white"], 16)
+            self.assertEqual(results["synthstrip"]["files"], ["brain-mask.nii.gz", "brain.nii.gz"])
+            self.assertEqual(results["freesurfer"]["metrics"]["registration_space"], "MNI305")
+
     def test_consent_mri_jobs_cognition_report_chat_and_admin(self):
         with TestClient(app, base_url="http://testserver") as client, TestClient(app) as psychologist, \
                 TestClient(app) as next_psychologist, TestClient(app) as admin, TestClient(app) as stranger:
@@ -69,6 +201,7 @@ class PlatformWorkflow(unittest.TestCase):
             second = self.register(next_psychologist, "psychologist", "Next")
             self.register(stranger, "client", "Stranger")
             self.call(admin, "POST", "/auth/login", json={"email": "admin@example.test", "password": "testing-strong-password"})
+            completed_before = self.call(admin, "GET", "/admin/status")["queue"].get("completed", 0)
             self.call(client, "PATCH", "/me", json={"name": "Client", "birth_date": "1991-06-22"})
             self.call(psychologist, "PATCH", "/me", json={"name": "Psych", "specialization": "Нейропсихология", "organizations": ["Study Lab"]})
             self.call(next_psychologist, "PATCH", "/me", json={"name": "Next", "organizations": ["Study Lab"]})
@@ -168,7 +301,7 @@ class PlatformWorkflow(unittest.TestCase):
             self.assertNotIn("mri.uploaded", psychologist_actions)
 
             status = self.call(admin, "GET", "/admin/status")
-            self.assertEqual(status["queue"]["completed"], 1)
+            self.assertEqual(status["queue"]["completed"], completed_before + 1)
             self.assertEqual(status["components"]["database"], "ok")
             self.call(admin, "GET", "/admin/events")
             self.call(psychologist, "GET", "/admin/users", expect=403)

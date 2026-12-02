@@ -13,6 +13,7 @@ export const statuses: Record<string, string> = {
   error: "Недоступно", local: "Локальный режим",
 };
 export const methodNames: Record<string, string> = { synthseg: "SynthSeg", bet: "FSL BET", fast: "FSL FAST",
+  synthstrip: "SynthStrip", freesurfer: "FreeSurfer",
   neurofm: "NeuroFM-S", visual: "MRI Visual Scores", demo: "Проверка конвейера" };
 export const scopes = { profile: "Профиль", mri: "МРТ и результаты", tests: "Когнитивные задания", reports: "Отчёты", chat: "Переписка" };
 export const roleNames = { client: "Клиент", psychologist: "Психолог", admin: "Администратор" };

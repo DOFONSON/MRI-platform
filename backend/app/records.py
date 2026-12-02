@@ -77,8 +77,8 @@ def read_test_result(db, user, result_id):
     return result, test, source_grant
 
 
-def processing_data(result, step, study):
-    return {"id": result.id, "study_id": study.id, "study_name": study.name, "method": step.method,
+def processing_data(result, step, job, study):
+    return {"id": result.id, "job_id": job.id, "study_id": study.id, "study_name": study.name, "method": step.method,
             "metrics": result.metrics, "files": sorted(result.files), "created_at": timestamp(result.created_at)}
 
 

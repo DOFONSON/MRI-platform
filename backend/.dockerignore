@@ -1,6 +1,11 @@
 .deps
 .venv
+.venv-linux
 .runtime
+.runtime-linux
+.runtime-synthseg-requirements.txt
+models.env
+demo-data
 __pycache__
 **/__pycache__
 tests

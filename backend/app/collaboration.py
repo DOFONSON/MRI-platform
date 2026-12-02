@@ -5,7 +5,7 @@ from sqlalchemy import or_, select
 from .access import active_grant, missing, transferred
 from .auth import Current, DB, audit, require_role
 from .db import now, timestamp
-from .models import AccessGrant, Message, Report
+from .models import AccessGrant, Message, ProcessingResult, Report
 from .records import read_processing, read_test_result, selected_ids
 
 router = APIRouter()
@@ -59,10 +59,19 @@ def send_message(grant_id: str, body: MessageInput, user: Current, db: DB):
     return message_data(row)
 
 
-def report_data(report, user, grant):
+def demo_result_ids(db, ids):
+    return set(db.scalars(select(ProcessingResult.id).where(
+        ProcessingResult.id.in_(ids), ProcessingResult.metrics["demo"].as_boolean().is_(True),
+    ))) if ids else set()
+
+
+def report_data(db, report, user, grant, demo_ids=None):
     link_author = user.role == "client" or (user.id == grant.psychologist_id and not grant.revoked_at)
+    if demo_ids is None:
+        demo_ids = demo_result_ids(db, report.processing_results)
     return {"id": report.id, "grant_id": report.grant_id, "title": report.title, "content": report.content,
             "created_at": timestamp(report.created_at), "published_at": timestamp(report.published_at),
+            "demo": bool(demo_ids.intersection(report.processing_results)),
             "processing_results": report.processing_results if link_author else [],
             "test_results": report.test_results if link_author else []}
 
@@ -90,7 +99,9 @@ def reports(user: Current, db: DB, grant_id: str | None = None):
             AccessGrant.id == grant.id,
             Report.published_at.is_not(None) & Report.id.in_(selected_ids(grant, "report")),
         ))
-    return [report_data(report, user, grant) for report, grant in db.execute(query)]
+    rows = db.execute(query).all()
+    demo_ids = demo_result_ids(db, {item for report, _ in rows for item in report.processing_results})
+    return [report_data(db, report, user, grant, demo_ids) for report, grant in rows]
 
 
 @router.get("/reports/{report_id}")
@@ -107,7 +118,7 @@ def read_report(report_id: str, user: Current, db: DB):
         grant = client_grant(db, source.client_id, user, "reports")
         if not grant or (grant.id != source.id and (not report.published_at or not transferred(db, grant, "report", report.id))):
             raise missing()
-    return report_data(report, user, source)
+    return report_data(db, report, user, source)
 
 
 @router.post("/grants/{grant_id}/reports", status_code=201)
@@ -119,7 +130,7 @@ def create_report(grant_id: str, body: ReportInput, user: Current, db: DB):
     db.add(report)
     db.flush()
     audit(db, user, "report.created", report.id)
-    return report_data(report, user, grant)
+    return report_data(db, report, user, grant)
 
 
 @router.patch("/reports/{report_id}")
@@ -134,7 +145,7 @@ def edit_report(report_id: str, body: ReportInput, user: Current, db: DB):
     validate_report_links(db, user, grant, body)
     for key, value in body.model_dump().items():
         setattr(report, key, value)
-    return report_data(report, user, grant)
+    return report_data(db, report, user, grant)
 
 
 @router.post("/reports/{report_id}/publish")
@@ -148,5 +159,5 @@ def publish_report(report_id: str, user: Current, db: DB):
         validate_report_links(db, user, grant, report)
         report.published_at = now()
         audit(db, user, "report.published", report.id)
-    return report_data(report, user, grant)
+    return report_data(db, report, user, grant)
 

@@ -102,6 +102,8 @@ class Register(Credentials):
 
 class ProfileInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    surname: str | None = Field(default=None, max_length=120)
+    patronymic: str | None = Field(default=None, max_length=120)
     birth_date: str = Field(default="", max_length=10)
     sex: Literal["", "female", "male", "other"] = ""
     specialization: str = Field(default="", max_length=255)
@@ -176,8 +178,8 @@ def update_profile(body: ProfileInput, user: Current, db: DB):
         raise HTTPException(422, "Введите имя")
     user.name = body.name.strip()
     row = db.get(Profile, user.id)
-    fields = {"birth_date", "sex"} if user.role == "client" else {"specialization", "description"}
-    row.details = body.model_dump(include=fields)
+    fields = {"birth_date", "sex"} if user.role == "client" else {"specialization", "description", "surname", "patronymic"}
+    row.details = {**row.details, **{key: value.strip() for key, value in body.model_dump(include=fields, exclude_none=True).items()}}
     if user.role == "psychologist":
         db.execute(delete(Membership).where(Membership.psychologist_id == user.id))
         for name in sorted({name.strip() for name in body.organizations if name.strip()}):

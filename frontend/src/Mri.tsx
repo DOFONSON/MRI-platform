@@ -1,63 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import { Aperture, CloudUpload, Download, ScanLine } from "lucide-react";
-import type { Niivue } from "@niivue/niivue";
-import { api, scoped, send, type Job, type Method, type MRIResult, type Study } from "./api";
-import { isDemoResult, regionNames, StudyStatistics } from "./MriStatistics";
-import { Badge, DataState, dates, describe, Drawer, Empty, InlineInfo, methodNames, number, Panel, Problem, useData } from "./ui";
-
-const scanPath = (study: Study) => "/api/mri/studies/" + study.id + "/file";
-const resultPath = (id: string, name: string) => "/api/mri/results/" + id + "/files/" + encodeURIComponent(name);
-type Volume = { url: string; name: string; colormap?: string; opacity?: number };
-
-function Viewer({ volumes }: { volumes: Volume[] }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const instance = useRef<Niivue | null>(null);
-  const [error, setError] = useState("");
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    let viewer: Niivue | null = null;
-    const element = canvas.current;
-    import("@niivue/niivue").then(async ({ Niivue }) => {
-      if (cancelled || !element) return;
-      viewer = new Niivue({ backColor: [0.06, 0.08, 0.13, 1], show3Dcrosshair: true, isOrientCube: true });
-      await viewer.attachToCanvas(element);
-      if (cancelled) { viewer.cleanup(); return; }
-      await viewer.loadVolumes(volumes);
-      if (!cancelled) { instance.current = viewer; setReady(true); }
-    }).catch(() => { if (!cancelled) setError("Не удалось показать том. Проверьте поддержку WebGL 2 или скачайте файл."); });
-    return () => { cancelled = true; instance.current = null; viewer?.cleanup(); };
-  }, [volumes]);
-  return <>
-    <div className="viewer"><canvas ref={canvas} aria-label="Просмотр объёма МРТ" /></div>
-    <Problem text={error} />
-    {!ready && !error && <p className="muted" role="status">Загружается объём…</p>}
-    {ready && <div className="actions wrap">{(["Срезы", "Аксиальный", "Корональный", "Сагиттальный", "3D"] as const).map((label, index) =>
-      <button key={label} className="button small" onClick={() => {
-        const nv = instance.current;
-        if (nv) nv.setSliceType([nv.sliceTypeMultiplanar, nv.sliceTypeAxial, nv.sliceTypeCoronal, nv.sliceTypeSagittal, nv.sliceTypeRender][index]);
-      }}>{label}</button>)}</div>}
-  </>;
-}
-
-const metricNames: Record<string, string> = { volumes_mm3: "Объёмы, мм³", volumes_icv_percent: "Доля внутричерепного объёма, %", brain_age_years: "Расчётный возраст мозга, лет",
-  brain_volume_ml: "Объём серого и белого вещества по модели, мл", ventricle_volume_ml: "Объём боковых желудочков по модели, мл", gca: "GCA", mta_left: "MTA слева", mta_right: "MTA справа",
-  erica_left: "ERICA слева", erica_right: "ERICA справа", shape: "Размеры тома", voxel_mm: "Размер вокселя, мм",
-  registration_space: "Пространство регистрации", resolutions_mm: "Разрешение, мм",
-  csf: "Ликвор", gray: "Серое вещество", white: "Белое вещество", reused: "Подготовленный том использован повторно", demo: "Демонстрационный результат" };
+import { api, scoped, send, withQuery, type Job, type Method, type MRIResult, type Study } from "./api";
+import { usePagedData, usePageTrigger } from "./ListControls";
+import { Viewer, resultVolumes, resultPath, scanPath, type Volume } from "./MriViewer";
+import { isDemoResult, ResultMetrics, StudyStatistics } from "./MriStatistics";
+import { Badge, DataState, dates, describe, Drawer, Empty, InlineInfo, ListSkeleton, methodNames, number, Panel, Problem, useData } from "./ui";
 
 export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; refresh: number; changed: () => void }) {
-  const data = useData<Study[]>(scoped("/mri/studies", grantId), refresh);
-  const results = useData<MRIResult[]>(scoped("/mri/results", grantId), refresh);
+  const allStudies = useData<Study[]>(grantId ? null : "/mri/studies", refresh);
+  const pages = usePagedData<Study>(grantId ? scoped("/mri/studies", grantId) : null, 7, 3);
+  const data = grantId ? pages : allStudies;
+  const studyList = useRef<HTMLDivElement>(null);
+  const watchStudy = usePageTrigger<HTMLDivElement>(pages.hasMore && !pages.loading && !pages.error, pages.next, studyList);
   const methods = useData<Method[]>("/mri/methods");
-  const [studyId, setStudyId] = useState("");
-  const current = data.value?.find(item => item.id === studyId);
+  const [current, setCurrent] = useState<Study | null>(null);
+  const resultsPath = scoped("/mri/results", grantId);
+  const results = useData<MRIResult[]>(current ? withQuery(resultsPath, { study_id: current.id }) : grantId ? null : resultsPath, refresh);
   const jobs = useData<Job[]>(current ? "/mri/studies/" + current.id + "/jobs" : null, refresh);
   const [selected, setSelected] = useState<string[]>([]);
   const [view, setView] = useState<{ volumes: Volume[]; demo?: boolean } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [creatingDemo, setCreatingDemo] = useState(false);
+  const [demoCreated, setDemoCreated] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const available = methods.value?.filter(method => method.enabled) || [];
   const demoEnabled = methods.value?.some(method => method.demo_study);
@@ -67,7 +32,7 @@ export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; 
     setCreatingDemo(true); setError("");
     try {
       const study = await send<Study>("/mri/demo/" + grantId, {});
-      setStudyId(study.id); setSelected([]); changed();
+      setCurrent(study); setSelected([]); setDemoCreated(true); pages.reload(); changed();
     } catch (failure) { setError(describe(failure)); }
     finally { setCreatingDemo(false); }
   }
@@ -78,7 +43,7 @@ export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; 
       const item = await api<Study>("/mri/studies?filename=" + encodeURIComponent(file.name), {
         method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
       });
-      setStudyId(item.id); setUploadOpen(false); changed();
+      setCurrent(item); setUploadOpen(false); changed();
     } catch (failure) { setError(describe(failure)); }
     finally { setBusy(false); }
   }
@@ -94,29 +59,34 @@ export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; 
   }
 
   function showResult(result: MRIResult, file: string) {
-    const study = data.value?.find(item => item.id === result.study_id);
-    const url = resultPath(result.id, file);
-    const overlay = result.method === "synthseg" || result.method === "fast" || (result.method === "synthstrip" && file === "brain-mask.nii.gz");
-    const volumes = overlay && study ? [
-      { url: scanPath(study), name: "scan" + study.extension },
-      { url, name: file, colormap: "warm", opacity: 0.48 },
-    ] : [{ url, name: file }];
-    setView({ volumes, demo: isDemoResult(result) });
+    const study = current?.id === result.study_id ? current : data.value?.find(item => item.id === result.study_id);
+    setView({ volumes: resultVolumes(result, file, study), demo: isDemoResult(result) });
   }
 
-  const visibleResults = results.value?.filter(result => !current || result.study_id === current.id) || [];
+  const visibleResults = current ? results.value?.filter(result => result.study_id === current.id) ?? [] : results.value ?? [];
   const summaryJob = jobs.value?.find(job => visibleResults.some(result => result.job_id === job.id));
   return <div className="stack">
-    <Panel title="Исследования" actions={grantId ? demoEnabled && !data.value?.some(study => study.info.demo_source === "colab") &&
+    <Panel title="Исследования" actions={grantId ? demoEnabled && !demoCreated && !data.value?.some(study => study.info.demo_source === "colab") &&
       <button className="button primary" disabled={creatingDemo} onClick={createDemo}><ScanLine size={19} />{creatingDemo ? "Готовим пример…" : "Создать демо-исследование"}</button> :
       <button className="button primary" onClick={() => { setError(""); setUploadOpen(true); }}><CloudUpload size={19} />Загрузить МРТ</button>}>
-      <DataState error={data.error} loading={!data.value} />
+      {!data.value && (data.error ? <Problem text={data.error} /> :
+        <ListSkeleton label="Загрузка списка исследований" />)}
       {data.value?.length === 0 && <Empty title="Исследований пока нет" detail={grantId ? "Здесь появятся доступные для вас исследования клиента." : "Добавьте трёхмерное Т1-взвешенное исследование в формате NIfTI."} icon={<ScanLine size={25} />} />}
-      {data.value?.map(study => <div className={`list-row ${study.id === studyId ? "selected-row" : ""}`} key={study.id}>
+      {!!data.value?.length && <div ref={studyList} className={grantId ? "study-scroll" : undefined}
+        tabIndex={grantId ? 0 : undefined} role={grantId ? "region" : undefined} aria-label={grantId ? "Список исследований" : undefined}>
+      {data.value.map((study, index, list) => <div className={`list-row ${study.id === current?.id ? "selected-row" : ""}`} key={study.id}
+        ref={pages.hasMore && index === list.length - 2 ? watchStudy : undefined}>
         <span className="row-icon"><ScanLine size={21} /></span>
         <div className="row-main"><strong>{study.name}</strong><small>{dates(study.created_at)} · {study.info.shape.join(" × ")} · {number(study.info.size_bytes / 1024**2)} МБ</small></div>
-        <button className="button small" onClick={() => { setStudyId(study.id === studyId ? "" : study.id); setSelected([]); setError(""); }}>{study.id === studyId ? "Свернуть" : "Открыть"}</button>
+        <button className="button small" aria-expanded={study.id === current?.id}
+          onClick={() => { setCurrent(study.id === current?.id ? null : study); setSelected([]); setError(""); }}>{study.id === current?.id ? "Свернуть" : "Открыть"}</button>
       </div>)}
+      {pages.hasMore && <div className="page-status">
+        <DataState error={pages.error} loading={pages.loading} />
+        {!pages.loading && <button className="button small" onClick={pages.next}>{pages.error ? "Повторить загрузку" : "Загрузить ещё"}</button>}
+      </div>}
+      </div>}
+      {grantId && pages.error && !pages.value && <button className="button small" onClick={pages.reload}>Повторить загрузку</button>}
     </Panel>
     {!uploadOpen && <Problem text={error} />}
     {current && <Panel title="Карточка исследования" actions={<div className="actions wrap">
@@ -147,22 +117,19 @@ export function MriWorkspace({ grantId, refresh, changed }: { grantId?: string; 
         {available.length > 0 && <button className="button primary fit" disabled={busy || !selected.length || !!jobs.value?.some(job => ["queued", "running"].includes(job.status))} onClick={start}>Запустить обработку</button>}
       </div>}
     </Panel>}
-    <Panel title="Результаты обработки">
-      <DataState error={results.error} loading={!results.value} />
+    {(current || !grantId) && <Panel title="Результаты обработки">
+      {!results.value && (results.error ? <Problem text={results.error} /> :
+        <ListSkeleton rows={3} label="Загрузка результатов обработки" />)}
       {results.value && !visibleResults.length && <Empty title="Результатов пока нет" detail="Показатели и файлы появятся здесь после завершения обработки." />}
       {visibleResults.map(result => <details className="record" key={result.id}>
         <summary><div><strong>{methodNames[result.method] || result.method}</strong><small>{result.study_name} · {dates(result.created_at)}</small></div>{isDemoResult(result) && <Badge status="queued">Демо</Badge>}</summary>
-        {Object.entries(result.metrics).filter(([key]) => key !== "demo" && key !== "demo_source").map(([key, value]) =>
-          typeof value === "object" && value !== null && !Array.isArray(value)
-            ? <div className="stack compact" key={key}><h3>{metricNames[key] || key}</h3><dl className="metrics">
-              {Object.entries(value).map(([name, amount]) => <div key={name}><dt>{metricNames[name] || regionNames[name] || name}</dt><dd>{typeof amount === "number" ? number(amount) : String(amount)}</dd></div>)}</dl></div>
-            : <p key={key}>{metricNames[key] || key}{typeof value !== "boolean" && <> · {Array.isArray(value) ? value.join(" × ") : typeof value === "number" ? number(value) : String(value)}</>}</p>)}
+        <ResultMetrics result={result} />
         {result.files.map(name => <div className="list-row" key={name}><div className="row-main">{name}</div>
           {name.endsWith(".nii.gz") && <button className="button small" onClick={() => showResult(result, name)}>Просмотр</button>}
           <a className="icon-button" href={resultPath(result.id, name)} title="Скачать файл"><Download size={18} /></a>
         </div>)}
       </details>)}
-    </Panel>
+    </Panel>}
     <InlineInfo>Показатели обработки предназначены для исследовательского анализа.</InlineInfo>
     {uploadOpen && <Drawer title="Загрузить исследование" onClose={() => !busy && setUploadOpen(false)}>
       <form className="stack" onSubmit={event => { event.preventDefault(); const file = new FormData(event.currentTarget).get("file"); if (file instanceof File && file.size) void upload(file); }}>

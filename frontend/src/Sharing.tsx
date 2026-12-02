@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { FileLock2, MessageSquare, Search, Send, ShieldCheck, UserRoundPlus } from "lucide-react";
-import { api, send, type Grant, type Material, type Message, type MRIResult, type Permission, type Person, type Profile, type Report, type Study, type TestResult } from "./api";
-import { Badge, DataState, dates, describe, Drawer, Empty, methodNames, Panel, Problem, scopes, useData } from "./ui";
+import { Download, FileLock2, FileText, MessageSquare, Paperclip, Search, Send, ShieldCheck, UserRoundPlus, X } from "lucide-react";
+import { api, send, type ChatAttachment, type Grant, type Material, type Message, type MRIResult, type Permission, type Person, type Profile, type Report, type Study, type TestResult } from "./api";
+import { Badge, DataState, dates, describe, Drawer, Empty, methodNames, number, Panel, Problem, scopes, useData } from "./ui";
 
 function ScopeChoices({ value, set }: { value: Permission[]; set: (next: Permission[]) => void }) {
   return <fieldset className="check-group"><legend>Категории данных</legend>
@@ -135,6 +135,33 @@ export function ChatWorkspace({ profile, grant, refresh, changed }: { profile: P
   </div>;
 }
 
+function attachmentSize(bytes: number) {
+  if (bytes >= 1024 ** 2) return number(bytes / 1024 ** 2) + " МиБ";
+  if (bytes >= 1024) return number(bytes / 1024) + " КиБ";
+  return bytes + " Б";
+}
+
+function ChatFiles({ files, path, onPreview }: {
+  files: ChatAttachment[]; path: string; onPreview: (image: { url: string; name: string }) => void;
+}) {
+  return <div className="chat-files">
+    {files.map(file => {
+      const url = path + "/attachments/" + encodeURIComponent(file.id);
+      return <div className="chat-file" key={file.id}>
+        {file.preview && <button className="chat-image-button" type="button" aria-label={"Открыть изображение " + file.name}
+          onClick={() => onPreview({ url, name: file.name })}>
+          <img className="chat-image" src={url + "?preview=true"} alt={file.name} loading="lazy" decoding="async" />
+        </button>}
+        <a className="chat-download" href={url} download={file.name} aria-label={"Скачать " + file.name}>
+          {file.preview ? <Download size={18} /> : <FileText size={18} />}
+          <span><strong>{file.name}</strong><small>{attachmentSize(file.size_bytes)}</small></span>
+          {!file.preview && <Download size={18} />}
+        </a>
+      </div>;
+    })}
+  </div>;
+}
+
 function ChatMessages({ profile, grant, refresh, changed }: { profile: Profile; grant: Grant; refresh: number; changed: () => void }) {
   const path = "/grants/" + grant.id + "/messages";
   const rows = useData<Message[]>(path, refresh);
@@ -143,16 +170,40 @@ function ChatMessages({ profile, grant, refresh, changed }: { profile: Profile; 
   const [content, setContent] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
+  const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
   const tail = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const visible = [...new Map([...older, ...rows.value || []].map(row => [row.id, row])).values()];
   const last = visible.at(-1)?.id;
   useEffect(() => { tail.current?.scrollIntoView({ block: "nearest" }); }, [last]);
 
   async function transmit(event: FormEvent) {
-    event.preventDefault(); setBusy(true); setError("");
-    try { await send(path, { content }); setContent(""); changed(); }
+    event.preventDefault();
+    if (busy || (!content.trim() && !files.length)) return;
+    setBusy(true); setError("");
+    try {
+      if (files.length) {
+        const form = new FormData();
+        form.set("content", content);
+        for (const file of files) form.append("files", file);
+        await api<Message>(path + "/attachments", { method: "POST", body: form });
+      } else {
+        await send(path, { content });
+      }
+      setContent(""); setFiles([]); changed();
+    }
     catch (failure) { setError(describe(failure)); }
     finally { setBusy(false); }
+  }
+  function chooseFiles(incoming: File[]) {
+    const next = [...files, ...incoming];
+    if (next.length > 5 || incoming.some(file => !file.size || file.size > 10 * 1024 ** 2)) {
+      setError("Прикрепите до 5 непустых файлов размером не больше 10 МиБ каждый.");
+      return;
+    }
+    setError("");
+    setFiles(next);
   }
   async function previous() {
     const first = visible[0];
@@ -168,15 +219,38 @@ function ChatMessages({ profile, grant, refresh, changed }: { profile: Profile; 
       {hasOlder && (rows.value?.length === 100 || older.length > 0) && <button className="button small fit" onClick={previous}>Показать более ранние</button>}
       {rows.value?.length === 0 && <Empty title="Сообщений пока нет" icon={<MessageSquare size={24} />} />}
       {visible.map(row => <article key={row.id} className={`bubble ${row.sender_id === profile.id ? "mine" : ""}`}>
-        <p>{row.content}</p><small>{dates(row.sent_at)}</small>
+        {row.content && <p>{row.content}</p>}
+        {!!row.attachments?.length && <ChatFiles files={row.attachments} path={"/api" + path + "/" + row.id} onPreview={setPreview} />}
+        <small>{dates(row.sent_at)}</small>
       </article>)}
       <div ref={tail} />
     </div>
     <Problem text={error} />
     {!grant.revoked_at && grant.permissions.includes("chat") && <form className="chat-compose" onSubmit={transmit}>
-      <textarea aria-label="Сообщение" placeholder="Напишите сообщение" rows={2} maxLength={4000} value={content} onChange={event => setContent(event.target.value)} required />
-      <button className="button primary" aria-label="Отправить сообщение" disabled={busy || !content.trim()}><Send size={19} /></button>
+      {!!files.length && <ul className="chat-pending" aria-label="Выбранные вложения">
+        {files.map((file, index) => <li key={index}><span><strong>{file.name}</strong><small>{attachmentSize(file.size)}</small></span>
+          <button type="button" className="icon-button" disabled={busy} aria-label={"Убрать " + file.name}
+            onClick={() => { setFiles(items => items.filter((_, n) => n !== index)); setError(""); }}><X size={15} /></button>
+        </li>)}
+      </ul>}
+      <div className="chat-compose-row">
+        <input ref={fileInput} type="file" multiple hidden disabled={busy} onChange={event => {
+          chooseFiles(Array.from(event.currentTarget.files ?? []));
+          event.currentTarget.value = "";
+        }} />
+        <button type="button" className="button" aria-label="Прикрепить файлы" title="Прикрепить файлы" disabled={busy}
+          onClick={() => fileInput.current?.click()}><Paperclip size={19} /></button>
+        <textarea aria-label="Сообщение" placeholder="Напишите сообщение" rows={2} maxLength={4000} value={content} disabled={busy}
+          onChange={event => setContent(event.target.value)} />
+        <button className="button primary" aria-label="Отправить сообщение" disabled={busy || (!content.trim() && !files.length)}><Send size={19} /></button>
+      </div>
     </form>}
+    {preview && <Drawer fullscreen title={preview.name} closeLabel="Закрыть изображение" onClose={() => setPreview(null)}>
+      <div className="chat-image-modal">
+        <img src={preview.url + "?preview=true"} alt={preview.name} />
+        <a className="button fit" href={preview.url} download={preview.name}><Download size={18} />Скачать оригинал</a>
+      </div>
+    </Drawer>}
   </Panel>;
 }
 

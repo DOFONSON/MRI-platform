@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from .access import active_grant, missing
 from .auth import Current, DB, audit, require_role
 from .db import now, timestamp
+from .lists import created_in
 from .models import AccessGrant, Assignment, AssignmentTest, TestResult
 from .records import read_test_result, selected_ids, test_result_data, test_result_query
 
@@ -74,9 +75,10 @@ def catalog(user: Current):
 
 
 @router.get("/assignments")
-def assignments(user: Current, db: DB, grant_id: str | None = None):
+def assignments(user: Current, db: DB, grant_id: str | None = None,
+                created_from: datetime | None = None, created_before: datetime | None = None):
     require_role(user, "client", "psychologist")
-    query = select(Assignment).join(AccessGrant).order_by(Assignment.created_at.desc())
+    query = select(Assignment).join(AccessGrant).order_by(Assignment.created_at.desc(), Assignment.id.desc())
     if user.role == "client":
         query = query.where(AccessGrant.client_id == user.id)
         if grant_id:
@@ -84,6 +86,7 @@ def assignments(user: Current, db: DB, grant_id: str | None = None):
     else:
         active_grant(db, grant_id, user, "tests")
         query = query.where(Assignment.grant_id == grant_id)
+    query = created_in(query, Assignment.created_at, created_from, created_before)
     return [assignment_data(db, item) for item in db.scalars(query)]
 
 

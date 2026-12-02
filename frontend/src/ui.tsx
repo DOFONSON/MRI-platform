@@ -50,15 +50,25 @@ export function Empty({ title, detail, icon }: { title: string; detail?: string;
 export function Problem({ text }: { text?: string }) {
   return text ? <p role="alert" className="problem"><AlertCircle size={18} />{text}</p> : null;
 }
-export function Loading() { return <p className="loading" role="status"><LoaderCircle size={19} />Загрузка…</p>; }
+export function Loading() { return <p className="loading" role="status"><LoaderCircle size={19} className="loading-icon" aria-hidden="true" />Загрузка…</p>; }
+
+export function ListSkeleton({ rows = 4, label }: { rows?: number; label: string }) {
+  return <div className="list-skeleton" role="status" aria-label={label}>
+    {Array.from({ length: rows }, (_, index) => <div className="list-row skeleton-row" key={index} aria-hidden="true">
+      <span className="skeleton-shape skeleton-icon" />
+      <span className="row-main"><span className="skeleton-shape skeleton-title" /><span className="skeleton-shape skeleton-meta" /></span>
+      <span className="skeleton-shape skeleton-action" />
+    </div>)}
+  </div>;
+}
 export function Back({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return <button className="button plain" onClick={onClick}><ArrowLeft size={18} />{children}</button>;
 }
 export function InlineInfo({ children }: { children: ReactNode }) {
   return <div className="inline-info"><CircleHelp size={18} /><span>{children}</span></div>;
 }
-export function Drawer({ title, onClose, children, fullscreen = false }: {
-  title: string; onClose: () => void; children: ReactNode; fullscreen?: boolean;
+export function Drawer({ title, onClose, children, fullscreen = false, closeLabel = "Выйти из задания" }: {
+  title: string; onClose: () => void; children: ReactNode; fullscreen?: boolean; closeLabel?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -72,7 +82,7 @@ export function Drawer({ title, onClose, children, fullscreen = false }: {
     };
   }, []);
   return <dialog ref={dialog} className={fullscreen ? "drawer fullscreen-dialog" : "drawer"} aria-labelledby={titleId}
-    onCancel={event => { event.preventDefault(); onClose(); }}
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
     onClick={event => {
       const bounds = event.currentTarget.getBoundingClientRect();
       if (event.target === event.currentTarget && (event.clientX < bounds.left || event.clientX > bounds.right)) onClose();
@@ -80,7 +90,7 @@ export function Drawer({ title, onClose, children, fullscreen = false }: {
     <div className="panel-head">
       <h2 id={titleId}>{title}</h2>
       {fullscreen
-        ? <button autoFocus className="button" onClick={onClose}><X size={18} />Выйти из задания</button>
+        ? <button autoFocus className="button" onClick={onClose}><X size={18} />{closeLabel}</button>
         : <button autoFocus className="icon-button" title="Закрыть" onClick={onClose}><X size={21} /></button>}
     </div>
     {children}

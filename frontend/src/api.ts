@@ -19,9 +19,19 @@ export type TestResult = { id: string; code: TestCode; version: string; complete
 export type Assignment = { id: string; grant_id: string; due_at: string | null; status: string; created_at: string;
   tests: { id: string; code: TestCode; version: string; result: TestResult | null }[] };
 export type TrialSet = { id: string; code: TestCode; trials: { label: string; color?: string; delay_ms: number }[] };
+export type ReportImage = { data: string; caption: string; result_id?: string | null; filename?: string | null };
+export type ReportSection = { title: string; created_at: string; interpretation: string } & (
+  { kind: "mri"; study_id: string; result_ids: string[]; mri_results: MRIResult[]; images: ReportImage[];
+    result_interpretations?: Record<string, string> | null } |
+  { kind: "test"; test_id: string; test_result: TestResult }
+);
+export type ReportDocument = { introduction: string; sections: ReportSection[]; conclusion: string };
+export type ReportAuthor = { full_name: string; specialization: string; organizations: string[] };
 export type Report = { id: string; grant_id: string; title: string; content: string; created_at: string;
-  published_at: string | null; processing_results: string[]; test_results: string[]; demo: boolean };
-export type Message = { id: string; sender_id: string; content: string; sent_at: string };
+  published_at: string | null; processing_results: string[]; test_results: string[]; demo: boolean;
+  document?: ReportDocument | null; author?: ReportAuthor | null };
+export type ChatAttachment = { id: string; name: string; size_bytes: number; preview: boolean };
+export type Message = { id: string; sender_id: string; content: string; sent_at: string; attachments?: ChatAttachment[] };
 export type Activity = { action: string; created_at: string };
 export type Material = { kind: "study" | "processing_result" | "test_result" | "report"; id: string; name: string };
 
@@ -44,5 +54,15 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 export const send = <T,>(path: string, body: unknown, method = "POST") =>
   api<T>(path, { method, body: JSON.stringify(body) });
 
-export const scoped = (path: string, grantId?: string) => grantId ? path + "?grant_id=" + encodeURIComponent(grantId) : path;
+export function withQuery(path: string, values: Record<string, string | undefined>) {
+  const [route, current] = path.split("?", 2);
+  const params = new URLSearchParams(current);
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== undefined) params.set(key, value);
+  }
+  const query = params.toString();
+  return query ? route + "?" + query : route;
+}
+
+export const scoped = (path: string, grantId?: string) => withQuery(path, { grant_id: grantId });
 

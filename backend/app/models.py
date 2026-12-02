@@ -67,6 +67,7 @@ class Message(Record, Base):
     sender_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     content: Mapped[str] = mapped_column(Text)
     sent_at: Mapped[datetime] = mapped_column(default=now)
+    attachments: Mapped[list[dict] | None] = mapped_column(document)
 
 
 class Study(Record, Base):
@@ -147,6 +148,8 @@ class Report(Record, Base):
     test_results: Mapped[list] = mapped_column(document, default=list)
     created_at: Mapped[datetime] = mapped_column(default=now)
     published_at: Mapped[datetime | None]
+    author: Mapped[dict | None] = mapped_column(document)
+    document: Mapped[dict | None] = mapped_column(document, deferred=True)
 
 
 class Transfer(Record, Base):

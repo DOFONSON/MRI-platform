@@ -8,7 +8,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func, or_, select, text
 
 from . import access, admin, auth, cognitive, collaboration, mri
+from .chat_uploads import MAX_CHAT_BODY
 from .config import MAX_UPLOAD, SECURE_COOKIES
+from .report_document import MAX_REPORT_BODY
 from .db import engine, transaction
 from .models import AccessGrant, AuditEvent, Job, Message, Report, Step, Study
 
@@ -24,6 +26,12 @@ async def protect(request: Request, next_handler):
     size = request.headers.get("Content-Length")
     if size and size.isdecimal():
         limit = MAX_UPLOAD if request.url.path == "/api/mri/studies" else 1024**2
+        if (request.method == "POST" and request.url.path.startswith("/api/grants/") and request.url.path.endswith("/reports")
+                or request.method == "PATCH" and request.url.path.startswith("/api/reports/")):
+            limit = MAX_REPORT_BODY
+        if (request.method == "POST" and request.url.path.startswith("/api/grants/")
+                and request.url.path.endswith("/messages/attachments")):
+            limit = MAX_CHAT_BODY
         if int(size) > limit:
             return JSONResponse({"detail": "Превышен допустимый размер запроса"}, status_code=413)
     response = await next_handler(request)

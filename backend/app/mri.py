@@ -19,6 +19,7 @@ from .access import active_grant, missing
 from .auth import Current, DB, audit, require_role
 from .config import MAX_UPLOAD
 from .db import new_id, now, timestamp, transaction
+from .lists import list_rows
 from .models import Job, ProcessingResult, Step, Study, User
 from .records import processing_data, processing_query, read_processing, read_study, selected_ids, study_filter
 
@@ -116,15 +117,18 @@ def create_demo_study(grant_id: str, user: Current):
 
 
 @router.get("/mri/studies")
-def studies(user: Current, db: DB, grant_id: str | None = None):
+def studies(user: Current, db: DB, grant_id: str | None = None,
+            take: int | None = Query(None, ge=1, le=50), before: str | None = Query(None, max_length=80)):
     require_role(user, "client", "psychologist")
-    query = select(Study).order_by(Study.created_at.desc())
+    query = select(Study)
     if user.role == "client":
         query = query.where(Study.client_id == user.id)
     else:
         grant = active_grant(db, grant_id, user, "mri")
         query = query.where(Study.client_id == grant.client_id, study_filter(grant))
-    return [study_data(study) for study in db.scalars(query)]
+    rows, cursor = list_rows(db, query, Study, take, before)
+    items = [study_data(study) for study, in rows]
+    return items if take is None else {"items": items, "next_cursor": cursor}
 
 
 def save_study(client_id, filename, study_id, path):
@@ -230,9 +234,11 @@ def start_job(study_id: str, body: PlanInput, user: Current, db: DB):
 
 
 @router.get("/mri/results")
-def results(user: Current, db: DB, grant_id: str | None = None):
+def results(user: Current, db: DB, grant_id: str | None = None, study_id: str | None = None):
     require_role(user, "client", "psychologist")
     query = processing_query().order_by(ProcessingResult.created_at.desc())
+    if study_id is not None:
+        query = query.where(Study.id == study_id)
     if user.role == "client":
         query = query.where(Study.client_id == user.id)
     else:

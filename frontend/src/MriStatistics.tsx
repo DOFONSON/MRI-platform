@@ -12,6 +12,21 @@ export const regionNames: Record<string, string> = {
   "brain stem": "Ствол мозга",
 };
 
+const metricNames: Record<string, string> = { volumes_mm3: "Объёмы, мм³", volumes_icv_percent: "Доля внутричерепного объёма, %", brain_age_years: "Расчётный возраст мозга, лет",
+  brain_volume_ml: "Объём серого и белого вещества по модели, мл", ventricle_volume_ml: "Объём боковых желудочков по модели, мл", gca: "GCA", mta_left: "MTA слева", mta_right: "MTA справа",
+  erica_left: "ERICA слева", erica_right: "ERICA справа", shape: "Размеры тома", voxel_mm: "Размер вокселя, мм",
+  registration_space: "Пространство регистрации", resolutions_mm: "Разрешение, мм",
+  csf: "Ликвор", gray: "Серое вещество", white: "Белое вещество", reused: "Подготовленный том использован повторно" };
+
+export function ResultMetrics({ result }: { result: MRIResult }) {
+  const entries = Object.entries(result.metrics).filter(([key]) => key !== "demo" && key !== "demo_source");
+  return <>{entries.map(([key, value]) =>
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? <div className="stack compact" key={key}><h4>{metricNames[key] || key}</h4><dl className="metrics">
+        {Object.entries(value).map(([name, amount]) => <div key={name}><dt>{metricNames[name] || regionNames[name] || name}</dt><dd>{typeof amount === "number" ? number(amount) : String(amount)}</dd></div>)}</dl></div>
+      : <p key={key}>{metricNames[key] || key}{typeof value !== "boolean" && <> · {Array.isArray(value) ? value.join(" × ") : typeof value === "number" ? number(value) : String(value)}</>}</p>)}</>;
+}
+
 const tissueLabels = { gray: "Серое вещество", white: "Белое вещество", csf: "Ликвор" };
 const scoreLabels = [
   ["gca", "GCA", 3], ["mta_left", "MTA слева", 4], ["mta_right", "MTA справа", 4],
@@ -86,21 +101,8 @@ export function StudyStatistics({ results }: { results: MRIResult[] }) {
 }
 
 export function demoReportText(results: MRIResult[]) {
-  const { icv, age, brain, ventricles, tissues, scores } = summarize(results);
-  const lines = [results.some(isColabDemoResult)
-    ? "Демонстрационный отчёт по готовым результатам обработки МРТ в Colab."
-    : "Демонстрационный отчёт. Все показатели и изображения синтетические.", "",
-    "Т1-взвешенное МРТ головного мозга", ""];
-  if (icv !== null) lines.push(`SynthSeg. Внутричерепной объём ${number(icv / 1000)} мл. Объёмы отдельных структур приведены в приложенном результате.`);
-  if (tissues.length) lines.push(`FSL FAST. ${tissues.map(item => `${item.label} — ${number(item.ml)} мл`).join(", ")}.`);
-  if (age !== null) {
-    const values = [`расчётный возраст мозга ${number(age)} лет`];
-    if (brain !== null) values.push(`объём мозга ${number(brain)} мл`);
-    if (ventricles !== null) values.push(`объём боковых желудочков ${number(ventricles)} мл`);
-    lines.push(`NeuroFM-S. ${values.join(", ")}.`);
-  }
-  if (scores.length) lines.push(`MRI Visual Scores. ${scores.map(item => `${item.label} ${item.value}/${item.max}`).join(", ")}.`);
-  lines.push("", "К отчёту приложены этапы выделения мозга и подготовки томов к визуальным оценкам.");
-  return lines.join("\n");
+  return results.some(isColabDemoResult)
+    ? "Демонстрационный отчёт по готовым результатам обработки Т1-взвешенного МРТ головного мозга в Colab."
+    : "Демонстрационный отчёт по синтетическим данным Т1-взвешенного МРТ головного мозга.";
 }
 

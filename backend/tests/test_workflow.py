@@ -1,3 +1,4 @@
+import base64
 import gzip
 import importlib.util
 import json
@@ -6,6 +7,8 @@ import shutil
 import tempfile
 import unittest
 from contextlib import nullcontext
+from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -15,6 +18,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 import nibabel as nib
 import numpy as np
+from PIL import Image
 
 workspace = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ.update(MRI_WORK_DIR=workspace.name, MRI_DEMO_MODE="1", SECURE_COOKIES="0")
@@ -27,7 +31,7 @@ from app import methods, remote
 from app.auth import hash_password
 from app.db import engine, transaction
 from app.main import app
-from app.models import Profile, User
+from app.models import AccessGrant, Assignment, Profile, Report, Study, User
 from app.worker import run_job
 
 
@@ -107,6 +111,10 @@ class PlatformWorkflow(unittest.TestCase):
             self.call(psychologist, "POST", scan + "/jobs", expect=422, json={"methods": ["demo"]})
             results = {result["method"]: result for result in self.call(client, "GET", "/mri/results")}
             self.assertEqual(set(results), set(methods.CATALOG) - {"demo"})
+            scoped = {"grant_id": grant["id"], "study_id": study["id"]}
+            self.assertEqual(self.call(psychologist, "GET", "/mri/results", params=scoped),
+                             self.call(client, "GET", "/mri/results"))
+            self.assertEqual(self.call(psychologist, "GET", "/mri/results", params={**scoped, "study_id": "missing"}), [])
             self.assertTrue(all(row["metrics"]["demo"] and row["job_id"] == job["id"] for row in results.values()))
             self.assertEqual(self.call(client, "GET", scan + "/file"), archive.read("scan.nii.gz"))
             for code, result in results.items():
@@ -121,6 +129,92 @@ class PlatformWorkflow(unittest.TestCase):
             self.assertTrue(report["demo"])
             self.call(psychologist, "POST", f'/reports/{report["id"]}/publish', json={})
             self.assertTrue(self.call(client, "GET", "/reports")[0]["demo"])
+            selected = [results["neurofm"], results["synthstrip"]]
+            notes = {selected[0]["id"]: "Интерпретация NeuroFM-S", selected[1]["id"]: "Интерпретация SynthStrip"}
+            section = {"kind": "mri", "study_id": study["id"], "result_ids": list(notes), "result_interpretations": notes}
+            report_path = "/grants/" + grant["id"] + "/reports"
+            self.call(psychologist, "POST", report_path, expect=422, json={
+                "title": "Неполная интерпретация",
+                "document": {"sections": [{**section, "result_interpretations": {selected[0]["id"]: notes[selected[0]["id"]]}}]},
+            })
+            draft = self.call(psychologist, "POST", "/grants/" + grant["id"] + "/reports", expect=201, json={
+                "title": "Выбранные результаты", "document": {"sections": [section]},
+            })
+            self.assertEqual(draft["processing_results"], list(notes))
+            self.assertEqual(draft["document"]["sections"][0]["mri_results"], selected)
+            self.assertEqual(draft["document"]["sections"][0]["result_interpretations"], notes)
+
+    def test_psychologist_study_pages_and_created_periods(self):
+        with TestClient(app) as client, TestClient(app) as psychologist:
+            owner = self.register(client, "client", "ListClient")
+            specialist = self.register(psychologist, "psychologist", "ListOperator")
+            grant = self.call(client, "POST", "/grants", expect=201,
+                              json={"psychologist_id": specialist["id"], "permissions": ["mri", "reports", "tests"]})
+            query = {"grant_id": grant["id"]}
+            start = datetime(2026, 12, 1, 21)
+            end = start + timedelta(days=1)
+            inside = end - timedelta(microseconds=1)
+            with transaction() as db:
+                db.get(AccessGrant, grant["id"]).created_at = start
+                db.add_all(Study(client_id=owner["id"], name=str(i), file_key=f"scan-{i}.nii.gz", info={},
+                                 created_at=inside) for i in range(10))
+                for moment in (start - timedelta(microseconds=1), start, inside, end):
+                    db.add(Report(grant_id=grant["id"], title=str(moment), content="Test", created_at=moment))
+                    db.add(Assignment(grant_id=grant["id"], created_at=moment))
+
+            first = self.call(psychologist, "GET", "/mri/studies", params={**query, "take": 7})
+            last = self.call(psychologist, "GET", "/mri/studies", params={**query, "take": 3, "before": first["next_cursor"]})
+            ids = [row["id"] for row in first["items"] + last["items"]]
+            self.assertEqual((len(first["items"]), len(last["items"]), last["next_cursor"]), (7, 3, None))
+            self.assertEqual(ids, sorted(set(ids), reverse=True))
+            self.call(psychologist, "GET", "/mri/studies", expect=422, params={**query, "take": 3, "before": "invalid"})
+
+            period = {**query, "created_from": "2026-12-02T00:00:00+03:00", "created_before": "2026-12-03T00:00:00+03:00"}
+            reports = self.call(psychologist, "GET", "/reports", params={**period, "take": 1})
+            remaining = self.call(psychologist, "GET", "/reports", params={**period, "take": 1, "before": reports["next_cursor"]})
+            self.assertIsNone(remaining["next_cursor"])
+            self.assertEqual([row["title"] for row in reports["items"] + remaining["items"]], [str(inside), str(start)])
+            assignments = self.call(psychologist, "GET", "/assignments", params=period)
+            self.assertEqual([row["created_at"] for row in assignments], ["2026-12-02T20:59:59.999Z", "2026-12-01T21:00:00.000Z"])
+            self.call(psychologist, "GET", "/assignments", expect=422, params={**query, "created_from": "2026-12-02"})
+
+    def test_chat_attachments_preview_download_and_permissions(self):
+        with TestClient(app) as client, TestClient(app) as psychologist, TestClient(app) as stranger:
+            self.register(client, "client", "FilesClient")
+            specialist = self.register(psychologist, "psychologist", "FilesOperator")
+            self.register(stranger, "client", "FilesStranger")
+            grant = self.call(client, "POST", "/grants", expect=201,
+                              json={"psychologist_id": specialist["id"], "permissions": ["chat"]})
+            uri = "/grants/" + grant["id"]
+            thread = uri + "/messages"
+            upload = thread + "/attachments"
+            preceding = self.call(client, "POST", thread, expect=201, json={"content": "Текст"})
+            self.assertEqual(preceding["attachments"], [])
+            picture = BytesIO()
+            Image.new("RGB", (20, 10), (15, 20, 120)).save(picture, format="PNG")
+            original = picture.getvalue()
+            document = b"<svg xmlns='http://www.w3.org/2000/svg'/>"
+            files = [("files", ("пейзаж.png", original, "image/png")), ("files", ("sheet.svg", document, "image/svg+xml"))]
+            row = self.call(psychologist, "POST", upload, expect=201, files=files)
+            self.assertEqual(row["content"], "")
+            self.assertEqual(self.call(client, "GET", thread), [preceding, row])
+            self.assertEqual([attachment["preview"] for attachment in row["attachments"]], [True, False])
+            image_url, file_url = [thread + "/" + row["id"] + "/attachments/" + item["id"] for item in row["attachments"]]
+            self.assertEqual(self.call(client, "GET", image_url), original)
+            jpeg = self.call(client, "GET", image_url, params={"preview": "true"})
+            with Image.open(BytesIO(jpeg)) as image:
+                self.assertEqual((image.format, image.size), ("JPEG", (20, 10)))
+            response = client.get("/api" + file_url)
+            self.assertEqual(response.headers["content-type"], "application/octet-stream")
+            self.assertIn("attachment;", response.headers["content-disposition"])
+            self.assertEqual(response.content, document)
+            self.call(client, "GET", file_url, expect=404, params={"preview": "true"})
+            self.call(stranger, "GET", image_url, expect=404)
+            self.call(stranger, "POST", upload, expect=404, files=files)
+            self.call(client, "POST", upload, expect=422, files=[("files", ("empty.txt", b"", "text/plain"))])
+            self.call(client, "DELETE", uri, expect=204)
+            self.call(psychologist, "GET", image_url, expect=404)
+            self.assertEqual(self.call(client, "GET", image_url), original)
 
     def test_configured_analysis_methods_pass_prepared_images_to_the_correct_tools(self):
         enabled = "synthseg,bet,synthstrip,fast,neurofm,freesurfer,visual"
@@ -265,12 +359,56 @@ class PlatformWorkflow(unittest.TestCase):
             self.assertEqual(self.call(client, "GET", report_url)["title"], "Отредактирован")
             self.assertIsNotNone(published["published_at"])
 
+            specialist = self.call(psychologist, "PATCH", "/me", json={
+                "name": "Анна", "surname": "Иванова", "patronymic": "Сергеевна",
+                "specialization": "Нейропсихология", "organizations": ["Учебная лаборатория"],
+            })
+            self.assertEqual(specialist["details"]["patronymic"], "Сергеевна")
+            jpeg = BytesIO()
+            Image.new("RGB", (48, 32), (35, 40, 100)).save(jpeg, format="JPEG")
+            image = {"data": "data:image/jpeg;base64," + base64.b64encode(jpeg.getvalue()).decode(),
+                     "caption": "Аксиальный срез", "result_id": result["id"], "filename": result["files"][0]}
+            mri_block = {"kind": "mri", "study_id": study["id"], "result_ids": [result["id"]],
+                         "result_interpretations": {result["id"]: "Демонстрационная интерпретация МРТ."}, "images": [image]}
+            test_block = {"kind": "test", "test_id": cognitive["id"], "interpretation": "Описание результата задания."}
+            structured = {"title": "Структурированный отчёт",
+                          "document": {"introduction": "Введение", "sections": [mri_block, test_block], "conclusion": "Заключение"}}
+            self.call(psychologist, "POST", gid + "/reports", expect=422, json={**structured,
+                      "document": {**structured["document"], "sections": [{**mri_block, "result_interpretations": {result["id"]: " "}}]}})
+            self.call(psychologist, "POST", gid + "/reports", expect=404, json={**structured,
+                      "document": {**structured["document"], "sections": [{**mri_block, "images": [{**image, "filename": "other.nii.gz"}]}]}})
+            draft = self.call(psychologist, "POST", gid + "/reports", expect=201, json=structured)
+            structured_url = "/reports/" + draft["id"]
+            self.assertEqual([section["kind"] for section in draft["document"]["sections"]], ["mri", "test"])
+            self.assertEqual(draft["processing_results"], [result["id"]])
+            self.assertEqual(draft["test_results"], [cognitive["id"]])
+            self.assertIsNone(draft["author"])
+            self.call(client, "GET", structured_url + "/pdf", expect=404)
+            updated = self.call(psychologist, "PATCH", structured_url, json=structured)
+            self.assertTrue(updated["document"]["sections"][0]["images"][0]["data"].startswith("data:image/jpeg;base64,"))
+            self.call(psychologist, "POST", structured_url + "/publish", json={})
+            saved = self.call(client, "GET", structured_url)
+            self.assertEqual(saved["author"], {"full_name": "Иванова Анна Сергеевна",
+                             "specialization": "Нейропсихология", "organizations": ["Учебная лаборатория"]})
+            self.assertNotIn("document", self.call(client, "GET", "/reports")[0])
+            response = client.get("/api" + structured_url + "/pdf")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["content-type"], "application/pdf")
+            self.assertIn("attachment", response.headers["content-disposition"])
+            self.assertTrue(response.content.startswith(b"%PDF-"))
+            self.assertIn(b"/Subtype /Image", response.content)
+            self.call(stranger, "GET", structured_url + "/pdf", expect=404)
+            self.call(psychologist, "PATCH", "/me", json={"name": "Анна", "surname": "Петрова"})
+            self.assertEqual(self.call(client, "GET", structured_url)["author"], saved["author"])
+
             with client.websocket_connect("/api/events/live", headers={"Origin": "http://testserver"}) as ws:
                 self.assertEqual(ws.receive_json(), {"type": "refresh"})
                 self.call(psychologist, "POST", gid + "/messages", json={"content": "Здравствуйте!"}, expect=201)
                 self.assertEqual(ws.receive_json(), {"type": "refresh"})
             self.assertEqual(len(self.call(client, "GET", gid + "/messages")), 1)
             self.call(client, "DELETE", gid, expect=204)
+            self.call(psychologist, "GET", structured_url + "/pdf", expect=404)
+            self.call(client, "GET", structured_url + "/pdf")
             for path in (scan + "/file", file_url, gid + "/messages", report_url, gid + "/client"):
                 self.call(psychologist, "GET", path, expect=404)
             self.assertEqual(len(self.call(client, "GET", gid + "/messages")), 1)

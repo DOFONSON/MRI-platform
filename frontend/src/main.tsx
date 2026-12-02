@@ -158,6 +158,10 @@ function ProfileForm({ user, onUpdate }: { user: Profile; onUpdate: (person: Pro
       <label>Дата рождения<input type="date" name="birth_date" defaultValue={user.details.birth_date || ""} /></label>
       <label>Пол<select name="sex" defaultValue={user.details.sex || ""}><option value="">Не указан</option><option value="female">Женский</option><option value="male">Мужской</option><option value="other">Другой</option></select></label>
     </div> : <>
+      <div className="form-grid">
+        <label>Фамилия<input name="surname" autoComplete="family-name" maxLength={120} defaultValue={user.details.surname || ""} /></label>
+        <label>Отчество<input name="patronymic" autoComplete="additional-name" maxLength={120} defaultValue={user.details.patronymic || ""} /></label>
+      </div>
       <label>Специализация<input name="specialization" maxLength={255} defaultValue={user.details.specialization} /></label>
       <label>Организации<input name="organizations" defaultValue={user.organizations.join(", ")} placeholder="Название организации" /><small>Несколько названий можно указать через запятую.</small></label>
       <label>О специалисте<textarea rows={4} name="description" maxLength={2000} defaultValue={user.details.description} /></label>
@@ -354,9 +358,10 @@ function Shell({ user, onUpdate, onExit }: { user: Profile; onUpdate: (person: P
         <button className="logout" onClick={exit}><LogOut size={18} />Выйти</button><Problem text={exitError} /></div>
     </aside>
     <div className="main-area">
-      <header className="topbar"><button className="icon-button mobile-only" aria-label="Открыть меню" onClick={() => setMenu(true)}><Menu size={23} /></button>
-        <span>Личный кабинет</span><span className="topbar-role"><ShieldCheck size={16} />{roleNames[user.role]}</span></header>
-      <main className="content" key={section.id}>{view}</main>
+      <main className="content" key={section.id}>
+        <button className="button mobile-only mobile-menu-toggle" aria-label="Открыть меню" onClick={() => setMenu(true)}><Menu size={23} /></button>
+        {view}
+      </main>
     </div>
   </div>;
 }

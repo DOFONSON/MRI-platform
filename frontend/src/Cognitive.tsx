@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ClipboardList } from "lucide-react";
 import { api, scoped, send, type Answer, type Assignment, type Catalog, type Grant, type TestCode, type TestResult, type TrialSet } from "./api";
+import { filterCreatedPeriod, inPeriod, PeriodFilter, type Period } from "./ListControls";
 import { Badge, DataState, dates, describe, Drawer, Empty, InlineInfo, number, Panel, Problem, useData } from "./ui";
 
 const responseNames: Record<string, string> = { space: "Ответить", left: "← Влево", right: "Вправо →", red: "Красный", blue: "Синий", green: "Зелёный" };
 const colors: Record<string, string> = { red: "#e34950", blue: "#286dd5", green: "#14945a" };
-const testNames = { reaction: "Простая реакция", flanker: "Задание Фланкера", stroop: "Цвет и слово" };
+export const testNames = { reaction: "Простая реакция", flanker: "Задание Фланкера", stroop: "Цвет и слово" };
 const keyNames: Record<string, string> = { Space: "space", ArrowLeft: "left", ArrowRight: "right", Digit1: "red", Digit2: "blue", Digit3: "green" };
 
 function TrialRunner({ test, keys, done }: { test: TrialSet; keys: string[]; done: (answers: Answer[]) => void }) {
@@ -98,8 +99,10 @@ export function TestMetrics({ result }: { result: TestResult }) {
 }
 
 export function TestWorkspace({ grant, refresh, changed }: { grant?: Grant; refresh: number; changed: () => void }) {
-  const data = useData<Assignment[]>(scoped("/assignments", grant?.id), refresh);
-  const results = useData<TestResult[]>(scoped("/test-results", grant?.id), refresh);
+  const [period, setPeriod] = useState<Period>({});
+  const data = useData<Assignment[]>(inPeriod(scoped("/assignments", grant?.id), period), refresh);
+  const assignments = data.value && filterCreatedPeriod(data.value, period);
+  const results = useData<TestResult[]>(grant ? null : "/test-results", refresh);
   const grants = useData<Grant[]>(grant ? null : "/grants", refresh);
   const catalog = useData<Catalog>("/tests/catalog");
   const [choice, setChoice] = useState<TestCode[]>([]);
@@ -150,27 +153,31 @@ export function TestWorkspace({ grant, refresh, changed }: { grant?: Grant; refr
     </Panel>}
     {!test && <Problem text={error} />}
     <Panel title="Назначения">
+      {grant && <PeriodFilter onApply={setPeriod} />}
       <DataState error={data.error || catalog.error} loading={!data.value || !catalog.value} />
-      {data.value?.length === 0 && <Empty title="Назначений пока нет" detail="Здесь отображаются отдельные задания и их статус." icon={<ClipboardList size={24} />} />}
-      {data.value?.map(assignment => {
+      {assignments?.length === 0 && <Empty title={period.from || period.before ? "За выбранный период назначений нет" : "Назначений пока нет"} icon={<ClipboardList size={24} />} />}
+      {!!assignments?.length && <div className="assignment-list">
+      {assignments.map(assignment => {
         const relationship = grants.value?.find(item => item.id === assignment.grant_id);
         const canRun = !!relationship && !relationship.revoked_at && relationship.permissions.includes("tests");
-        return <div className="job" key={assignment.id}><div className="between"><strong>{dates(assignment.created_at)}</strong><Badge status={assignment.status} /></div>
-          <small className="muted">Срок · {dates(assignment.due_at)}</small>
+        return <article className="assignment-card" key={assignment.id}><div className="between">
+          <strong>Назначено <time dateTime={assignment.created_at}>{dates(assignment.created_at)}</time></strong><Badge status={assignment.status} /></div>
+          <small className="muted">{assignment.due_at ? "Срок до " + dates(assignment.due_at) : "Без срока"}</small>
           {assignment.tests.map(item => <div className="list-row" key={item.id}><div className="row-main">{testNames[item.code]}</div>
             {item.result ? <button className="button small" onClick={() => setDetail(item.result)}>Результат</button> :
               !grant && canRun && assignment.status !== "expired" ? <button className="button primary small" disabled={busy} onClick={() => open(item.id)}>Пройти</button> :
                 <Badge>{canRun || grant ? "Ожидает выполнения" : "Доступ закрыт"}</Badge>}
           </div>)}
-        </div>;
+        </article>;
       })}
+      </div>}
     </Panel>
-    <Panel title="Результаты заданий">
+    {!grant && <Panel title="Результаты заданий">
       <DataState error={results.error} loading={!results.value} />
       {results.value?.length === 0 && <Empty title="Завершённых заданий пока нет" />}
       {results.value?.map(result => <div className="list-row" key={result.id}><div className="row-main"><strong>{testNames[result.code]}</strong><small>{dates(result.completed_at)}</small></div>
         <button className="button small" onClick={() => setDetail(result)}>Открыть</button></div>)}
-    </Panel>
+    </Panel>}
     <InlineInfo>Задания регистрируют точность и время реакции. Эти показатели требуют профессиональной интерпретации.</InlineInfo>
     {test && <Drawer fullscreen title={testNames[test.code]} onClose={() => { if (!busy) { setTest(null); setPending(null); setError(""); } }}>
       <DataState error={catalog.error} loading={!catalog.value} />

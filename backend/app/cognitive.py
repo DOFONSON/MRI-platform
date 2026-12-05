@@ -10,23 +10,22 @@ from sqlalchemy.exc import IntegrityError
 
 from .access import active_grant, missing
 from .auth import Current, DB, audit, require_role
+from .cognitive_tasks import CATALOG, Code, condition_metrics, memory_trials, switching_trials
 from .db import now, timestamp
 from .lists import created_in
 from .models import AccessGrant, Assignment, AssignmentTest, TestResult
 from .records import read_test_result, selected_ids, test_result_data, test_result_query
 
 router = APIRouter()
-Code = Literal["reaction", "flanker", "stroop"]
-CATALOG = {
-    "reaction": {"name": "Простая реакция", "description": "Нажмите пробел или кнопку как можно быстрее после появления круга.", "count": 12, "keys": ["space"]},
-    "flanker": {"name": "Задание Фланкера", "description": "Укажите направление средней стрелки. Соседние стрелки могут отвлекать.", "count": 24, "keys": ["left", "right"]},
-    "stroop": {"name": "Цвет и слово", "description": "Выберите цвет букв. Значение написанного слова может отличаться.", "count": 24, "keys": ["red", "blue", "green"]},
-}
 VERSION = "1.0"
 
 
 def generate(code):
     rng = random.SystemRandom()
+    if code == "nback":
+        return memory_trials(rng)
+    if code == "switching":
+        return switching_trials(rng)
     if code == "reaction":
         return [{"label": "●", "delay_ms": rng.randint(650, 1900), "key": "space"} for _ in range(CATALOG[code]["count"])]
     keys = CATALOG[code]["keys"]
@@ -42,12 +41,12 @@ def generate(code):
 
 
 class AssignmentInput(BaseModel):
-    codes: list[Code] = Field(min_length=1, max_length=3)
+    codes: list[Code] = Field(min_length=1, max_length=len(CATALOG))
     due_at: datetime | None = None
 
 
 class Answer(BaseModel):
-    key: Literal["space", "left", "right", "red", "blue", "green"] | None
+    key: Literal["space", "left", "right", "red", "blue", "green", "match", "different"] | None
     reaction_ms: int = Field(ge=0, le=5000)
 
 
@@ -138,7 +137,7 @@ def trials(test_id: str, user: Current, db: DB):
     if result:
         raise HTTPException(409, "Задание уже выполнено")
     return {"id": test.id, "code": test.code, "version": test.version,
-            "trials": [{key: value for key, value in row.items() if key != "key"} for row in test.trials]}
+            "trials": [{key: value for key, value in row.items() if key not in {"key", "condition"}} for row in test.trials]}
 
 
 @router.post("/assignment-tests/{test_id}/submit")
@@ -150,15 +149,25 @@ def submit(test_id: str, body: Submission, user: Current, db: DB):
     if len(body.answers) != len(test.trials) or any(answer.key is not None and answer.key not in keys for answer in body.answers):
         raise HTTPException(422, "Ответы не соответствуют набору проб")
     answers = []
-    for trial, answer in zip(test.trials, body.answers, strict=True):
-        correct = answer.key == trial["key"] and 0 < answer.reaction_ms < 5000
-        answers.append({**answer.model_dump(), "correct": correct})
+    scored_trials = []
+    for index, (trial, answer) in enumerate(zip(test.trials, body.answers, strict=True), start=1):
+        if trial.get("seed"):
+            if answer.key is not None:
+                raise HTTPException(422, "На первых двух буквах отвечать не нужно")
+            continue
+        deadline = trial.get("window_ms", 5000)
+        valid_time = 0 < answer.reaction_ms < deadline
+        key = None if "window_ms" in trial and not valid_time else answer.key
+        scored_trials.append(trial)
+        answers.append({"key": key, "reaction_ms": answer.reaction_ms,
+                        "correct": valid_time and key == trial["key"], "trial": index})
     times = [row["reaction_ms"] for row in answers if row["correct"]]
     count = len(answers)
     metrics = {"trials": count, "correct": len(times), "errors": count - len(times),
-               "omissions": sum(answer.key is None for answer in body.answers),
+               "omissions": sum(answer["key"] is None for answer in answers),
                "accuracy": round(len(times) / count, 4), "mean_reaction_ms": round(mean(times), 3) if times else None,
-               "median_reaction_ms": median(times) if times else None}
+               "median_reaction_ms": median(times) if times else None,
+               **condition_metrics(scored_trials, answers)}
     result = TestResult(test_id=test.id, answers=answers, metrics=metrics)
     try:
         with db.begin_nested():

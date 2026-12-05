@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { MRIResult } from "./api";
 import { Badge, number } from "./ui";
 
@@ -19,12 +20,37 @@ const metricNames: Record<string, string> = { volumes_mm3: "Объёмы, мм³
   csf: "Ликвор", gray: "Серое вещество", white: "Белое вещество", reused: "Подготовленный том использован повторно" };
 
 export function ResultMetrics({ result }: { result: MRIResult }) {
-  const entries = Object.entries(result.metrics).filter(([key]) => key !== "demo" && key !== "demo_source");
-  return <>{entries.map(([key, value]) =>
+  const anatomy = result.method === "synthseg" ? volumes(result.metrics.volumes_mm3) : {};
+  const showAnatomy = Object.keys(anatomy).length > 0;
+  const entries = Object.entries(result.metrics).filter(([key]) => key !== "demo" && key !== "demo_source" &&
+    (!showAnatomy || !["volumes_mm3", "volumes_icv_percent"].includes(key)));
+  return <>{showAnatomy && <RegionTable values={anatomy} shares={volumes(result.metrics.volumes_icv_percent)} />}
+    {entries.map(([key, value]) =>
     typeof value === "object" && value !== null && !Array.isArray(value)
       ? <div className="stack compact" key={key}><h4>{metricNames[key] || key}</h4><dl className="metrics">
         {Object.entries(value).map(([name, amount]) => <div key={name}><dt>{metricNames[name] || regionNames[name] || name}</dt><dd>{typeof amount === "number" ? number(amount) : String(amount)}</dd></div>)}</dl></div>
       : <p key={key}>{metricNames[key] || key}{typeof value !== "boolean" && <> · {Array.isArray(value) ? value.join(" × ") : typeof value === "number" ? number(value) : String(value)}</>}</p>)}</>;
+}
+
+function RegionTable({ values, shares }: { values: Record<string, unknown>; shares: Record<string, unknown> }) {
+  const [query, setQuery] = useState("");
+  const matched = Object.entries(values).filter(([key]) => (key + " " + (regionNames[key] || ""))
+    .toLowerCase().includes(query.trim().toLowerCase()));
+  return <section className="region-section stack compact">
+    <div className="between">
+      <h4>Объёмы анатомических структур</h4>
+      <label className="region-search"><span>Найти структуру</span><input type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
+    </div>
+    <div className="region-table">
+      <table><thead><tr><th scope="col">Структура</th><th scope="col">Объём, мм³</th><th scope="col">Доля, %</th></tr></thead>
+        <tbody>{matched.map(([key, value]) => <tr key={key}>
+          <th scope="row">{regionNames[key] || key}</th><td>{typeof value === "number" ? number(value) : "—"}</td>
+          <td>{typeof shares[key] === "number" ? number(shares[key]) : "—"}</td>
+        </tr>)}</tbody>
+      </table>
+      {!matched.length && <p className="muted">Структуры не найдены.</p>}
+    </div>
+  </section>;
 }
 
 const tissueLabels = { gray: "Серое вещество", white: "Белое вещество", csf: "Ликвор" };
@@ -32,6 +58,13 @@ const scoreLabels = [
   ["gca", "GCA", 3], ["mta_left", "MTA слева", 4], ["mta_right", "MTA справа", 4],
   ["erica_left", "ERICA слева", 3], ["erica_right", "ERICA справа", 3],
 ] as const;
+const scoreDefinitions: Record<string, string> = {
+  gca: "Шкала глобальной корковой атрофии.",
+  mta_left: "Шкала атрофии медиальных отделов височной доли слева.",
+  mta_right: "Шкала атрофии медиальных отделов височной доли справа.",
+  erica_left: "Шкала атрофии энторинальной коры слева.",
+  erica_right: "Шкала атрофии энторинальной коры справа.",
+};
 
 export const isDemoResult = (result: MRIResult) => result.metrics.demo === true;
 export const isColabDemoResult = (result: MRIResult) => isDemoResult(result) && result.metrics.demo_source === "colab";
@@ -64,6 +97,7 @@ function summarize(results: MRIResult[]) {
 
 export function StudyStatistics({ results }: { results: MRIResult[] }) {
   const { icv, age, brain, ventricles, tissues, scores } = summarize(results);
+  const [pickedScore, setPickedScore] = useState("");
   const stats = [
     { label: "Внутричерепной объём", value: icv === null ? null : icv / 1000, unit: "мл" },
     { label: "Расчётный возраст мозга", value: age, unit: "лет" },
@@ -76,7 +110,7 @@ export function StudyStatistics({ results }: { results: MRIResult[] }) {
     <div className="between"><h3>Сводка исследования</h3>{results.some(isDemoResult) &&
       <Badge status="queued">{results.some(isColabDemoResult) ? "Демо · результаты Colab" : "Синтетические данные"}</Badge>}</div>
     {stats.length > 0 && <dl className="metrics">
-      {stats.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{number(item.value!)} {item.unit}</dd></div>)}
+      {stats.map(item => <div key={item.label}><dt>{item.label}</dt><dd className="count-value" key={item.value}>{number(item.value!)} {item.unit}</dd></div>)}
     </dl>}
     <div className="mri-summary-grid">
       {tissues.length > 0 && <div className="stack compact">
@@ -92,9 +126,11 @@ export function StudyStatistics({ results }: { results: MRIResult[] }) {
         </dl>
       </div>}
       {scores.length > 0 && <div className="stack compact"><h3>Визуальные оценки</h3>
-        <dl className="mri-score-list stack compact">
-          {scores.map(item => <div className="between" key={item.key}><dt>{item.label}</dt><dd>{item.value} / {item.max}</dd></div>)}
-        </dl>
+        <div className="score-chart">{scores.map(item => <button type="button" className="score-item" key={item.key}
+          aria-pressed={pickedScore === item.key} onClick={() => setPickedScore(pickedScore === item.key ? "" : item.key)}>
+          <span>{item.label}</span><meter aria-label={item.label} min={0} max={item.max} value={item.value} /><strong>{item.value} / {item.max}</strong>
+        </button>)}</div>
+        {pickedScore && <p className="muted" aria-live="polite">{scoreDefinitions[pickedScore]} Показано значение по шкале модели.</p>}
       </div>}
     </div>
   </section>;

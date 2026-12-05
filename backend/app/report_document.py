@@ -8,6 +8,7 @@ from PIL import Image
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from .access import missing
+from .cognitive_tasks import CATALOG
 from .db import timestamp
 from .records import processing_data, read_processing, read_study, read_test_result, test_result_data
 
@@ -17,7 +18,6 @@ MAX_IMAGE_TEXT = 500_000
 JPEG = "data:image/jpeg;base64,"
 Interpretation = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
 
-TEST_LABELS = {"reaction": "Простая реакция", "flanker": "Задание Фланкера", "stroop": "Цвет и слово"}
 
 
 class SliceImage(BaseModel):
@@ -129,7 +129,7 @@ def build_document(db, user, grant, document):
             processing.extend(entry["result_ids"])
         else:
             result, test = resolve_test(db, user, grant, section)
-            entry.update(title=TEST_LABELS[test.code], created_at=timestamp(result.completed_at),
+            entry.update(title=CATALOG[test.code]["name"], created_at=timestamp(result.completed_at),
                          test_result=test_result_data(result, test))
             tests.append(result.id)
         sections.append(entry)

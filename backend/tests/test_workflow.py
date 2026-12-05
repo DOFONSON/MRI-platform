@@ -178,6 +178,51 @@ class PlatformWorkflow(unittest.TestCase):
             self.assertEqual([row["created_at"] for row in assignments], ["2026-12-02T20:59:59.999Z", "2026-12-01T21:00:00.000Z"])
             self.call(psychologist, "GET", "/assignments", expect=422, params={**query, "created_from": "2026-12-02"})
 
+    def test_memory_and_rule_switching_results(self):
+        with TestClient(app) as client, TestClient(app) as psychologist:
+            self.register(client, "client", "TasksClient")
+            specialist = self.register(psychologist, "psychologist", "TasksOperator")
+            grant = self.call(client, "POST", "/grants", expect=201,
+                              json={"psychologist_id": specialist["id"], "permissions": ["tests", "reports"]})
+            uri = "/grants/" + grant["id"]
+            assigned = self.call(psychologist, "POST", uri + "/assignments", expect=201,
+                                 json={"codes": ["reaction", "flanker", "stroop", "nback", "switching"]})
+            self.assertEqual(len(assigned["tests"]), 5)
+            memory_path, switch_path = ["/assignment-tests/" + item["id"] for item in assigned["tests"][-2:]]
+            memory = self.call(client, "GET", memory_path)["trials"]
+            self.assertEqual(len(memory), 42)
+            self.assertTrue(all("key" not in trial and "condition" not in trial for trial in memory))
+            self.assertTrue(all(trial.get("seed") for trial in memory[:2]))
+            answers = [{"key": None, "reaction_ms": 2200}] * 2
+            foil = next(i for i in range(2, len(memory)) if memory[i]["label"] != memory[i - 2]["label"])
+            target = next(i for i in range(2, len(memory)) if memory[i]["label"] == memory[i - 2]["label"])
+            for i in range(2, len(memory)):
+                answers.append({"key": "match" if i == foil or memory[i]["label"] == memory[i - 2]["label"] else "different",
+                                "reaction_ms": 2200 if i == target else 460})
+            result = self.call(client, "POST", memory_path + "/submit", json={"answers": answers})
+            self.assertEqual(result["metrics"]["trials"], 40)
+            self.assertEqual(result["metrics"]["omissions"], 1)
+            self.assertEqual(result["metrics"]["memory"], {"targets": 12, "hits": 11, "foils": 28,
+                                                            "correct_rejections": 27, "false_alarms": 1})
+            detail = self.call(psychologist, "GET", "/test-results/" + result["id"])
+            self.assertEqual(detail["answers"][0]["trial"], 3)
+
+            switches = self.call(client, "GET", switch_path)["trials"]
+            answers = []
+            for index, trial in enumerate(switches):
+                digit = int(trial["label"])
+                left = digit % 2 == 0 if trial["cue"] == "parity" else digit < 5
+                changed = index > 0 and trial["cue"] != switches[index - 1]["cue"]
+                answers.append({"key": "left" if left else "right", "reaction_ms": 700 if changed else 500})
+            result = self.call(client, "POST", switch_path + "/submit", json={"answers": answers})
+            self.assertEqual(result["metrics"]["switching"], {"repeat": {"correct": 20, "total": 20, "median_ms": 500},
+                                                               "switch": {"correct": 20, "total": 20, "median_ms": 700},
+                                                               "cost_ms": 200})
+            report = self.call(psychologist, "POST", uri + "/reports", expect=201, json={"title": "Смена правил",
+                               "document": {"sections": [{"kind": "test", "test_id": result["id"], "interpretation": "Описание"}]}})
+            self.assertEqual(report["document"]["sections"][0]["title"], "Переключение правил")
+            self.assertTrue(self.call(psychologist, "GET", f"/reports/{report['id']}/pdf").startswith(b"%PDF-"))
+
     def test_chat_attachments_preview_download_and_permissions(self):
         with TestClient(app) as client, TestClient(app) as psychologist, TestClient(app) as stranger:
             self.register(client, "client", "FilesClient")
@@ -296,7 +341,9 @@ class PlatformWorkflow(unittest.TestCase):
             self.register(stranger, "client", "Stranger")
             self.call(admin, "POST", "/auth/login", json={"email": "admin@example.test", "password": "testing-strong-password"})
             completed_before = self.call(admin, "GET", "/admin/status")["queue"].get("completed", 0)
-            self.call(client, "PATCH", "/me", json={"name": "Client", "birth_date": "1991-06-22"})
+            self.call(client, "PATCH", "/me", json={"name": "Client", "birth_date": "1991-06-22",
+                                                  "surname": "  Иванов ", "patronymic": "Петрович"})
+            self.assertEqual(self.call(client, "GET", "/me")["details"]["surname"], "Иванов")
             self.call(psychologist, "PATCH", "/me", json={"name": "Psych", "specialization": "Нейропсихология", "organizations": ["Study Lab"]})
             self.call(next_psychologist, "PATCH", "/me", json={"name": "Next", "organizations": ["Study Lab"]})
             self.assertEqual(self.call(client, "GET", "/psychologists?q=Psych")[0]["id"], first["id"])
@@ -318,7 +365,9 @@ class PlatformWorkflow(unittest.TestCase):
             allowed = ["profile", "mri", "tests", "reports", "chat"]
             grant = self.call(client, "POST", "/grants", json={"psychologist_id": first["id"], "permissions": allowed}, expect=201)
             gid = "/grants/" + grant["id"]
-            self.assertEqual(self.call(psychologist, "GET", gid + "/client")["details"]["birth_date"], "1991-06-22")
+            details = self.call(psychologist, "GET", gid + "/client")["details"]
+            self.assertEqual(details["birth_date"], "1991-06-22")
+            self.assertEqual((details["surname"], details["patronymic"]), ("Иванов", "Петрович"))
             self.call(client, "POST", gid + "/transfers", json={"items": [{"kind": "study", "id": study["id"]}]}, expect=201)
             self.assertEqual(self.call(psychologist, "GET", scan + "/file"), payload)
             self.call(next_psychologist, "GET", scan + "/file", expect=404)

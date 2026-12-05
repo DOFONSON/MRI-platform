@@ -11,14 +11,18 @@ export type Step = { id: string; method: string; status: string; result_id: stri
 export type Job = { id: string; study_id: string; status: string; created_at: string; steps: Step[] };
 export type MRIResult = { id: string; job_id: string; study_id: string; study_name: string; method: string; files: string[];
   metrics: Record<string, unknown>; created_at: string };
-export type TestCode = "reaction" | "flanker" | "stroop";
+export type TestCode = "reaction" | "flanker" | "stroop" | "nback" | "switching";
 export type Catalog = Record<TestCode, { name: string; description: string; count: number; keys: string[] }>;
 export type Answer = { key: string | null; reaction_ms: number };
+type ConditionScore = { correct: number; total: number; median_ms: number | null };
 export type TestResult = { id: string; code: TestCode; version: string; completed_at: string;
-  metrics: { trials: number; correct: number; errors: number; omissions: number; accuracy: number; mean_reaction_ms: number | null; median_reaction_ms: number | null } };
+  metrics: { trials: number; correct: number; errors: number; omissions: number; accuracy: number; mean_reaction_ms: number | null; median_reaction_ms: number | null;
+    memory?: { targets: number; hits: number; foils: number; correct_rejections: number; false_alarms: number };
+    switching?: { repeat: ConditionScore; switch: ConditionScore; cost_ms: number | null } } };
 export type Assignment = { id: string; grant_id: string; due_at: string | null; status: string; created_at: string;
   tests: { id: string; code: TestCode; version: string; result: TestResult | null }[] };
-export type TrialSet = { id: string; code: TestCode; trials: { label: string; color?: string; delay_ms: number }[] };
+export type TrialSet = { id: string; code: TestCode; trials: { label: string; color?: string; delay_ms: number;
+  cue?: "parity" | "size"; seed?: boolean; window_ms?: number }[] };
 export type ReportImage = { data: string; caption: string; result_id?: string | null; filename?: string | null };
 export type ReportSection = { title: string; created_at: string; interpretation: string } & (
   { kind: "mri"; study_id: string; result_ids: string[]; mri_results: MRIResult[]; images: ReportImage[];

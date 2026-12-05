@@ -11,7 +11,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import Image, KeepTogether, Paragraph, SimpleDocTemplate
+from reportlab.platypus import HRFlowable, Image, KeepTogether, Paragraph, SimpleDocTemplate
 
 METHODS = {"synthseg": "SynthSeg", "bet": "FSL BET", "synthstrip": "SynthStrip", "fast": "FSL FAST",
            "freesurfer": "FreeSurfer", "neurofm": "NeuroFM-S", "visual": "MRI Visual Scores"}
@@ -55,6 +55,8 @@ def generate_pdf(report):
         "title": ParagraphStyle("Report title", fontName="ReportHead", fontSize=20, leading=25, spaceAfter=12),
         "heading": ParagraphStyle("Report heading", fontName="ReportHead", fontSize=12, leading=16, spaceBefore=12,
                                   spaceAfter=5, keepWithNext=True, textColor=colors.HexColor("#155e72")),
+        "tool": ParagraphStyle("Tool heading", fontName="ReportHead", fontSize=11, leading=16,
+                               spaceAfter=5, keepWithNext=True, textColor=colors.HexColor("#20243a")),
         "method": ParagraphStyle("MRI method", fontName="ReportHead", fontSize=10.5, leading=15,
                                  spaceBefore=7, spaceAfter=4, keepWithNext=True),
         "text": ParagraphStyle("Report body", fontName="ReportBody", fontSize=10.5, leading=15, spaceAfter=6),
@@ -68,6 +70,14 @@ def generate_pdf(report):
 
     def date(value):
         return value[:10] + " " + value[11:16] + " UTC"
+
+    def separated_heading(value, style):
+        major = style == "heading"
+        line = HRFlowable(width="100%", thickness=0.8 if major else 0.5,
+                          color=colors.HexColor("#abb6c8" if major else "#cdd6e2"),
+                          spaceBefore=13 if major else 10, spaceAfter=6)
+        line.keepWithNext = True
+        return line, paragraph(value, style)
 
     def figure(image):
         graphic = Image(BytesIO(b64decode(image["data"].split(",", 1)[1])))
@@ -88,13 +98,14 @@ def generate_pdf(report):
         if document["introduction"]:
             story.extend((paragraph("Введение", "heading"), paragraph(document["introduction"])))
         for section in document["sections"]:
-            story.extend((paragraph(section["title"], "heading"), paragraph(date(section["created_at"]), "muted")))
+            story.extend(separated_heading(section["title"], "heading"))
+            story.append(paragraph(date(section["created_at"]), "muted"))
             if section["kind"] == "mri":
                 interpretations = section.get("result_interpretations") or {}
                 story.extend(figure(image) for image in section["images"] if not image.get("result_id"))
                 for result in section["mri_results"]:
-                    story.extend((paragraph(METHODS.get(result["method"], result["method"]), "method"),
-                                  paragraph(date(result["created_at"]), "muted")))
+                    story.extend(separated_heading(METHODS.get(result["method"], result["method"]), "tool"))
+                    story.append(paragraph(date(result["created_at"]), "muted"))
                     for key, value in result["metrics"].items():
                         if key in {"demo", "demo_source"}:
                             continue
@@ -117,16 +128,29 @@ def generate_pdf(report):
                 for key, label in (("mean_reaction_ms", "Среднее время реакции"), ("median_reaction_ms", "Медианное время реакции")):
                     if (reaction := metrics.get(key)) is not None:
                         story.append(paragraph(f"{label} — {reaction:.2f} мс."))
+                if memory := metrics.get("memory"):
+                    story.append(paragraph(f"Распознано совпадений — {memory['hits']} из {memory['targets']}. "
+                                           f"Ложные совпадения — {memory['false_alarms']} из {memory['foils']}. "
+                                           f"Верно распознано различий — {memory['correct_rejections']} из {memory['foils']}."))
+                if switching := metrics.get("switching"):
+                    for key, label in (("repeat", "Повтор правила"), ("switch", "Смена правила")):
+                        group = switching[key]
+                        timing = "" if group["median_ms"] is None else f" Медиана — {group['median_ms']:.2f} мс."
+                        story.append(paragraph(f"{label}: верно {group['correct']} из {group['total']}.{timing}"))
+                    if switching["cost_ms"] is not None:
+                        story.append(paragraph(f"Разница медиан (смена − повтор) — {switching['cost_ms']:.2f} мс."))
             if interpretation := section.get("interpretation"):
                 label = ("Общая интерпретация исследования" if section["kind"] == "mri" and section["mri_results"]
                          else "Интерпретация результатов")
                 story.extend((paragraph(label, "heading"), paragraph(interpretation)))
         if document["conclusion"]:
-            story.extend((paragraph("Заключение", "heading"), paragraph(document["conclusion"])))
+            story.extend(separated_heading("Заключение", "heading"))
+            story.append(paragraph(document["conclusion"]))
     else:
         story.append(paragraph(report["content"]))
     if author := report.get("author"):
-        story.extend((paragraph("Психолог", "heading"), paragraph(author["full_name"])))
+        story.extend(separated_heading("Психолог", "heading"))
+        story.append(paragraph(author["full_name"]))
         if author["specialization"]:
             story.append(paragraph("Специализация — " + author["specialization"]))
         if author["organizations"]:

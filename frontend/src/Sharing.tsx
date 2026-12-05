@@ -14,6 +14,8 @@ function ScopeChoices({ value, set }: { value: Permission[]; set: (next: Permiss
 
 type Psychologist = Person & { specialization: string };
 const kindScope: Record<Material["kind"], Permission> = { study: "mri", processing_result: "mri", test_result: "tests", report: "reports" };
+const transferCategories: Material["kind"][] = ["study", "processing_result", "test_result", "report"];
+const transferLabels = { study: "Исходные МРТ", processing_result: "Результаты обработки", test_result: "Когнитивные задания", report: "Отчёты" };
 
 function TransferForm({ grant, done }: { grant: Grant; done: () => void }) {
   const studies = useData<Study[]>(grant.permissions.includes("mri") ? "/mri/studies" : null);
@@ -42,12 +44,20 @@ function TransferForm({ grant, done }: { grant: Grant; done: () => void }) {
     <p className="muted">Выбранные записи станут доступны психологу {grant.person.name} в рамках текущего разрешения.</p>
     <DataState loading={!!waiting} error={studies.error || mri.error || tests.error || reports.error} />
     {!items.length && !waiting && <Empty title="Нет доступных материалов" />}
-    {items.map(item => <label className="check-row" key={item.id}>
-      <input type="checkbox" checked={selected.some(value => value.id === item.id)} onChange={event =>
-        setSelected(event.target.checked ? [...selected, item] : selected.filter(value => value.id !== item.id))} />
-      <span><strong>{item.name}</strong><small>{scopes[kindScope[item.kind]]}</small></span>
-    </label>)}
-    <Problem text={error} /><button className="button primary" disabled={!selected.length || busy}>Передать выбранные</button>
+    {transferCategories.map(kind => {
+      const available = items.filter(item => item.kind === kind);
+      if (!available.length) return null;
+      return <details className="record transfer-category" key={kind} open={available.length <= 4 || undefined}>
+        <summary>{transferLabels[kind]} <span className="muted">· {available.length}</span></summary>
+        <div className="stack compact">{available.map(item => <label className="check-row" key={item.id}>
+          <input type="checkbox" checked={selected.some(value => value.kind === kind && value.id === item.id)} onChange={event =>
+            setSelected(event.target.checked ? [...selected, item] : selected.filter(value => value.kind !== kind || value.id !== item.id))} />
+          <span><strong>{item.name}</strong><small>{scopes[kindScope[kind]]}</small></span>
+        </label>)}</div>
+      </details>;
+    })}
+    <Problem text={error} /><button className="button primary" disabled={!selected.length || busy}>
+      {selected.length ? `Передать выбранные · ${selected.length}` : "Передать выбранные"}</button>
   </form>;
 }
 
@@ -84,10 +94,12 @@ export function AccessWorkspace({ refresh, changed }: { refresh: number; changed
       {notice && <p className="success" role="status"><ShieldCheck size={18} />{notice}</p>}
       <DataState error={grants.error} loading={!grants.value} />
       {grants.value?.length === 0 && <Empty icon={<FileLock2 size={24} />} title="Доступ пока никому не предоставлен" detail="Найдите психолога и выберите категории данных, которые хотите ему открыть." />}
-      {grants.value?.map(item => <div className="job" key={item.id}>
-        <div className="between"><strong>{item.person.name}</strong><Badge status={item.revoked_at ? "failed" : "completed"}>{item.revoked_at ? "Завершено" : "Активно"}</Badge></div>
-        <p className="muted">{item.permissions.map(scope => scopes[scope]).join(" · ")}</p>
-        <small className="muted">{dates(item.revoked_at || item.created_at)}</small>
+      {grants.value?.map(item => <div className="permission-entry" key={item.id}>
+        <div className="between"><div className="permission-person"><span className="avatar">{item.person.name.slice(0, 1)}</span>
+          <div><strong>{item.person.name}</strong><small className="muted">{item.revoked_at ? "Отозвано " : "Предоставлено "}{dates(item.revoked_at || item.created_at)}</small></div></div>
+          <Badge status={item.revoked_at ? "failed" : "completed"}>{item.revoked_at ? "Доступ отозван" : "Доступ активен"}</Badge></div>
+        <ul className="scope-chips" aria-label={item.revoked_at ? "Ранее разрешённые категории" : "Доступные категории"}>
+          {item.permissions.map(scope => <li key={scope}>{scopes[scope]}</li>)}</ul>
         {!item.revoked_at && <div className="actions wrap">
           <button className="button small" onClick={() => open(item, "edit")}>Изменить</button>
           <button className="button small" onClick={() => open(item, "transfer")}>Передать материалы</button>
@@ -118,9 +130,9 @@ export function AccessWorkspace({ refresh, changed }: { refresh: number; changed
   </div>;
 }
 
-export function ChatWorkspace({ profile, grant, refresh, changed }: { profile: Profile; grant?: Grant; refresh: number; changed: () => void }) {
+export function ChatWorkspace({ profile, grant, dialogId, refresh, changed }: { profile: Profile; grant?: Grant; dialogId?: string; refresh: number; changed: () => void }) {
   const data = useData<Grant[]>(grant ? null : "/grants", refresh);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(dialogId ?? "");
   const chats = (grant ? [grant] : data.value || []).filter(item => item.permissions.includes("chat") || profile.role === "client");
   const current = chats.find(item => item.id === selected) || chats[0];
   return <div className={grant ? "stack" : "chat-grid"}>

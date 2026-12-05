@@ -8,18 +8,19 @@ import { MriReportContent } from "./MriReportContent";
 import { ReportEditor } from "./ReportEditor";
 import { Badge, DataState, dates, describe, Drawer, Empty, InlineInfo, ListSkeleton, methodNames, Panel, Problem, useData } from "./ui";
 
-export function ReportsWorkspace({ grant, refresh, changed }: { grant?: Grant; refresh: number; changed: () => void }) {
+export function ReportsWorkspace({ grant, reportId, refresh, changed }: { grant?: Grant; reportId?: string; refresh: number; changed: () => void }) {
   const [period, setPeriod] = useState<Period>({});
   const allReports = useData<Report[]>(grant ? null : "/reports", refresh);
   const pages = usePagedData<Report>(grant ? inPeriod(scoped("/reports", grant.id), period) : null, 10, 10);
   const data = grant ? pages : allReports;
   const watchMore = usePageTrigger<HTMLDivElement>(pages.hasMore && !pages.loading && !pages.error, pages.next);
   const [selected, setSelected] = useState<Report | null>(null);
-  const [mode, setMode] = useState<"new" | "edit" | "view" | null>(null);
+  const [mode, setMode] = useState<"new" | "edit" | "view" | null>(reportId ? "view" : null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const detail = useData<Report>(mode === "view" && selected ? "/reports/" + selected.id : null, refresh);
+  const activeId = selected?.id ?? reportId;
+  const detail = useData<Report>(mode === "view" && activeId ? "/reports/" + encodeURIComponent(activeId) : null, refresh);
   const active = detail.value ?? (selected && "document" in selected ? selected : null);
   async function publish(report: Report) {
     setBusy(true); setError("");
@@ -48,7 +49,7 @@ export function ReportsWorkspace({ grant, refresh, changed }: { grant?: Grant; r
       <DataState error={pages.error} loading={pages.loading} />
       {!pages.loading && <button className="button small" onClick={pages.next}>{pages.error ? "Повторить загрузку" : "Загрузить ещё"}</button>}
     </div>}
-    {mode === "view" && <Drawer title={selected?.title || "Отчёт"} onClose={() => !busy && setMode(null)}>
+    {mode === "view" && <Drawer title={active?.title || selected?.title || "Отчёт"} onClose={() => !busy && setMode(null)}>
       {!active ? <DataState error={detail.error} loading /> : <div className="stack">
         <div className="between report-view-top">
           <small className="muted">{dates(active.published_at || active.created_at)}</small>

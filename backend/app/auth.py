@@ -178,7 +178,7 @@ def update_profile(body: ProfileInput, user: Current, db: DB):
         raise HTTPException(422, "Введите имя")
     user.name = body.name.strip()
     row = db.get(Profile, user.id)
-    fields = {"birth_date", "sex"} if user.role == "client" else {"specialization", "description", "surname", "patronymic"}
+    fields = {"surname", "patronymic"} | ({"birth_date", "sex"} if user.role == "client" else {"specialization", "description"})
     row.details = {**row.details, **{key: value.strip() for key, value in body.model_dump(include=fields, exclude_none=True).items()}}
     if user.role == "psychologist":
         db.execute(delete(Membership).where(Membership.psychologist_id == user.id))

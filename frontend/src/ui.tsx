@@ -8,7 +8,7 @@ export const dates = (at: string | null) => at ? new Intl.DateTimeFormat("ru-RU"
 export const number = (n: number) => n.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
 export const describe = (error: unknown) => error instanceof Error ? error.message : "Произошла ошибка";
 export const statuses: Record<string, string> = {
-  queued: "В очереди", running: "Выполняется", completed: "Завершено", failed: "Ошибка",
+  queued: "В очереди", running: "Выполняется", completed: "Завершено", failed: "Ошибка", skipped: "Пропущено",
   assigned: "Назначено", in_progress: "В процессе", expired: "Срок истёк", ok: "Доступно",
   error: "Недоступно", local: "Локальный режим",
 };
@@ -67,8 +67,8 @@ export function Back({ onClick, children }: { onClick: () => void; children: Rea
 export function InlineInfo({ children }: { children: ReactNode }) {
   return <div className="inline-info"><CircleHelp size={18} /><span>{children}</span></div>;
 }
-export function Drawer({ title, onClose, children, fullscreen = false, closeLabel = "Выйти из задания" }: {
-  title: string; onClose: () => void; children: ReactNode; fullscreen?: boolean; closeLabel?: string;
+export function Drawer({ title, onClose, children, fullscreen = false, closeLabel = "Выйти из задания", motionless = false }: {
+  title: string; onClose: () => void; children: ReactNode; fullscreen?: boolean; closeLabel?: string; motionless?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -81,7 +81,7 @@ export function Drawer({ title, onClose, children, fullscreen = false, closeLabe
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
   }, []);
-  return <dialog ref={dialog} className={fullscreen ? "drawer fullscreen-dialog" : "drawer"} aria-labelledby={titleId}
+  return <dialog ref={dialog} className={`drawer${fullscreen ? " fullscreen-dialog" : ""}${motionless ? " motionless" : ""}`} aria-labelledby={titleId}
     onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
     onClick={event => {
       const bounds = event.currentTarget.getBoundingClientRect();
@@ -97,6 +97,6 @@ export function Drawer({ title, onClose, children, fullscreen = false, closeLabe
   </dialog>;
 }
 export function DataState({ error, loading }: { error?: string; loading?: boolean }) {
-  return error ? <Problem text={error} /> : loading ? <Loading /> : null;
+  return error ? <Problem text={error} /> : loading ? <ListSkeleton rows={2} label="Загрузка данных" /> : null;
 }
 
